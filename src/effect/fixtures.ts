@@ -1681,6 +1681,21 @@ const commands: Record<string, Handler> = {
   git_log: () => localLog,
   git_show: () => `${localPatch("src/metrics/retry.ts")}\n${localPatch("src/payments/Retry.ts")}`,
   git_branches: () => ({ current: localTree.branch, all: localBranches }),
+  git_branch_review_refs: () => ({
+    current: `refs/heads/${localTree.branch}`,
+    defaultBase: "refs/heads/main",
+    refs: localBranches.map((name) => `refs/heads/${name}`),
+    remotes: [{ name: "origin", url: "git@github.com:acme/ledger-api.git", pushUrl: "git@github.com:acme/ledger-api.git" }],
+  }),
+  git_branch_review: ({ head }) => ({
+    headSha: head === `refs/heads/${pull.head.ref}` ? pull.head.sha : "a".repeat(40),
+    baseSha: pull.base.sha,
+    mergeBase: pull.base.sha,
+    files,
+  }),
+  git_branch_review_file: ({ file }) =>
+    Array.from({ length: 160 }, (_, i) => `// ${String(file).split("/").pop()} line ${i + 1}`).join("\n"),
+
   git_checkout: ({ branch }) => {
     localTree.branch = String(branch);
     return {};
@@ -1831,7 +1846,6 @@ const commands: Record<string, Handler> = {
     { id: "zed", label: "Zed", isDefault: false, iconDataUrl: null },
   ],
   open_local_editor: () => ({}),
-  gh_resolve_conflicts_ai: () => "resolved",
   gh_prepare_pr_autofix: () => undefined,
   git_unmerged_files: () => [],
   git_abort_merge: () => undefined,
@@ -1883,6 +1897,13 @@ const commands: Record<string, Handler> = {
     })),
   }),
   gh_list_repos: () => ["acme/ledger-api", "acme/web", "acme/infra", "sam/reviewly"],
+  gh_branch_review_pulls: ({ head, base }) => head === pull.head.ref && base === pull.base.ref
+    ? [{
+      ...pull,
+      head: { ...pull.head, repo: { full_name: "acme/ledger-api" } },
+      base: { ...pull.base, repo: { full_name: "acme/ledger-api" } },
+    }]
+    : [],
   gh_get_pull: () => ({ ...pull, ...pullPatch }),
   gh_list_pull_files: () => files,
   gh_list_review_comments: () => reviewComments,
@@ -1943,6 +1964,10 @@ const commands: Record<string, Handler> = {
   set_start_in_tray: () => null,
   set_app_icon: () => null,
   ai_available: (a) => a.provider === "claude",
+  ai_codex_models: () => [],
+  ai_key_status: () => false,
+  ai_key_set: () => null,
+  ai_key_clear: () => null,
   ai_stream: (a) => {
     const key = String(a.key),
       prompt = String(a.prompt);

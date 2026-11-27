@@ -16,13 +16,8 @@ export class Git extends Context.Service<
     readonly isDir: (path: string) => Fx<boolean>;
     /** `gh pr checkout` in that clone. */
     readonly checkoutPr: (path: string, number: number) => Fx<void>;
-    /** Clean checkout plus an optional base merge, ready for a local Auto-fix agent. */
-    readonly preparePrAutofix: (
-      path: string,
-      number: number,
-      base: string,
-      prepareConflicts: boolean,
-    ) => Fx<void>;
+    /** Clean checkout for a local Auto-fix agent. */
+    readonly preparePrAutofix: (path: string, number: number) => Fx<void>;
     readonly unmergedFiles: (path: string) => Fx<ReadonlyArray<string>>;
     readonly abortMerge: (path: string) => Fx<void>;
     readonly editorTargets: Fx<ReadonlyArray<S.EditorTarget>>;
@@ -58,6 +53,9 @@ export class Git extends Context.Service<
     readonly createWorktree: (path: string, branch: string) => Fx<string>;
     /** Proves a PR sequence inside a disposable detached worktree. */
     readonly mergeLab: (path: string, prs: ReadonlyArray<number>) => Fx<S.MergeLabResult>;
+    readonly branchReviewRefs: (path: string) => Fx<S.LocalBranchReviewRefs>;
+    readonly branchReview: (path: string, head: string, base: string) => Fx<S.LocalBranchReview>;
+    readonly branchReviewFile: (path: string, head: string, file: string) => Fx<string>;
     readonly branchChanges: (path: string) => Fx<S.BranchChanges>;
     /** `gh pr create` from that clone; the PR's URL comes back. */
     readonly createPr: (
@@ -118,11 +116,11 @@ export const GitLive = Layer.effect(
       isDir: (path) => t.invoke("path_is_dir", { path }, Schema.Boolean),
       checkoutPr: (path, number) =>
         t.invoke("gh_pr_checkout", { path, number }, S.Unit).pipe(Effect.asVoid),
-      preparePrAutofix: (path, number, base, prepareConflicts) =>
+      preparePrAutofix: (path, number) =>
         t
           .invoke(
             "gh_prepare_pr_autofix",
-            { path, number, base, prepareConflicts },
+            { path, number },
             S.Unit,
           )
           .pipe(Effect.asVoid),
@@ -172,6 +170,9 @@ export const GitLive = Layer.effect(
       createWorktree: (path, branch) =>
         t.invoke("git_create_worktree", { path, branch }, Schema.String),
       mergeLab: (path, prs) => t.invoke("git_merge_lab", { path, prs }, S.MergeLabResult),
+      branchReviewRefs: (path) => t.invoke("git_branch_review_refs", { path }, S.LocalBranchReviewRefs),
+      branchReview: (path, head, base) => t.invoke("git_branch_review", { path, head, base }, S.LocalBranchReview),
+      branchReviewFile: (path, head, file) => t.invoke("git_branch_review_file", { path, head, file }, Schema.String),
       branchChanges: (path) => t.invoke("git_branch_changes", { path }, S.BranchChanges),
       createPr: (path, title, body, base) =>
         t.invoke("gh_pr_create", { path, title, body, base }, Schema.String),

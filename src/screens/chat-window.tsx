@@ -1,11 +1,12 @@
 import { toast } from "@/app/toast";
 import { run, useEffectQuery } from "@/effect/runtime";
+import { useAuth } from "@/effect/services/Auth";
 import { GitHub, type PrRef } from "@/effect/services/GitHub";
 import { usePrefs } from "@/effect/services/Prefs";
 import { prContext } from "@/features/pr/ai";
 import { AskPanel } from "@/features/pr/ask";
 import { useLocalClone } from "@/features/pr/clone";
-import { updateReview } from "@/features/pr/review-state";
+import { pullReviewKey, updateReview } from "@/features/pr/review-state";
 import type { AiAction } from "@/lib/ai-actions";
 import { useParams } from "@tanstack/react-router";
 import { Effect } from "effect";
@@ -23,18 +24,19 @@ export function ChatWindowScreen() {
     () => ({ owner: params.owner, repo: params.repo, number: Number(params.number) }),
     [params.owner, params.repo, params.number],
   );
-  const prKey = `${ref.owner}/${ref.repo}#${ref.number}`;
+  const auth = useAuth();
+  const prKey = pullReviewKey(auth.loading ? "" : auth.host, `${ref.owner}/${ref.repo}`, ref.number);
   const prefs = usePrefs();
   const clone = useLocalClone(ref.owner, ref.repo);
   const pull = useEffectQuery(
     ["pull", ref.owner, ref.repo, ref.number, "detail"],
     Effect.flatMap(GitHub, (g) => g.pull(ref)),
-    { staleTime: 60_000 },
+    { staleTime: 60_000, enabled: !auth.loading },
   );
   const files = useEffectQuery(
     ["pull", ref.owner, ref.repo, ref.number, "files"],
     Effect.flatMap(GitHub, (g) => g.files(ref)),
-    { staleTime: 60_000 },
+    { staleTime: 60_000, enabled: !auth.loading },
   );
   const context = useMemo(
     () => (pull.data ? prContext(pull.data, files.data ?? [], ref) : ""),
@@ -100,8 +102,9 @@ export function ChatWindowScreen() {
         </span>
       </header>
       <div className="min-h-0 flex-1">
-        {pull.data ? (
+        {!auth.loading && pull.data ? (
           <AskPanel
+            key={prKey}
             mode="window"
             prKey={prKey}
             prRef={ref}

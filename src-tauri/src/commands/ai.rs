@@ -1,9 +1,14 @@
+use crate::creds;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::process::Stdio;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines,
+};
 use tokio::process::Command;
 
 /// Default silence window for an AI CLI without repository access.
@@ -52,7 +57,6 @@ async fn run_provider(
     cwd: Option<&str>,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<String> {
     match provider {
@@ -60,7 +64,7 @@ async fn run_provider(
         "cursor" => run_cursor(prompt, cwd, model.as_deref(), timeout_secs, false).await,
         "agy" => run_agy(prompt, cwd, model.as_deref(), timeout_secs).await,
         "gemini" => run_gemini(prompt, cwd, model.as_deref(), timeout_secs).await,
-        "openai" => run_openai_compatible(prompt, base_url, model, api_key, timeout_secs).await,
+        "openai" => run_openai_compatible(prompt, base_url, model, timeout_secs).await,
         _ => run_claude(prompt, cwd, model.as_deref(), timeout_secs).await,
     }
 }
@@ -175,7 +179,7 @@ fn cli_error(name: &str, code: &str, stderr: &str) -> AppError {
             || low.contains("does not exist")
             || low.contains("not supported"))
     {
-        format!("The model set in Settings → AI review isn't valid for {name}.")
+        format!("The model set in Settings → AI assistant isn't available in {name}. Choose another model or clear the field to use the CLI default.")
     } else if (low.contains("context") && low.contains("length"))
         || low.contains("too many tokens")
         || low.contains("maximum context")
@@ -236,6 +240,125 @@ pub async fn ai_available(provider: String) -> bool {
         .unwrap_or(false)
 }
 
+#[tauri::command]
+pub async fn ai_codex_models() -> AppResult<Vec<String>> {
+    let mut child = cli_command("codex")
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| AppError::Other(format!("Could not start the Codex app server: {e}")))?;
+    let mut stdin = child.stdin.take().expect("Codex stdin is piped");
+    let stdout = child.stdout.take().expect("Codex stdout is piped");
+    // Keep the CLI lifetime bounded, including a stalled handshake or pagination.
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        read_codex_models(&mut stdin, BufReader::new(stdout)),
+    )
+    .await
+    .map_err(|_| AppError::Other("The Codex model catalog timed out.".into()))?
+}
+
+async fn write_codex_rpc(stdin: &mut (impl AsyncWrite + Unpin), request: Value) -> AppResult<()> {
+    stdin.write_all(format!("{request}\n").as_bytes()).await?;
+    Ok(())
+}
+
+async fn read_codex_rpc(lines: &mut Lines<impl AsyncBufRead + Unpin>, id: u64) -> AppResult<Value> {
+    while let Some(line) = lines.next_line().await? {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        return message.get("result").cloned().ok_or_else(|| {
+            AppError::Other("The Codex app server rejected the model catalog request.".into())
+        });
+    }
+    Err(AppError::Other(
+        "The Codex app server closed the model catalog request.".into(),
+    ))
+}
+
+async fn read_codex_models(
+    stdin: &mut (impl AsyncWrite + Unpin),
+    stdout: impl AsyncBufRead + Unpin,
+) -> AppResult<Vec<String>> {
+    let mut lines = stdout.lines();
+    write_codex_rpc(stdin, json!({
+        "id": 0, "method": "initialize", "params": {
+            "clientInfo": { "name": "reviewly", "title": "Reviewly", "version": env!("CARGO_PKG_VERSION") }
+        }
+    })).await?;
+    read_codex_rpc(&mut lines, 0).await?;
+    write_codex_rpc(stdin, json!({ "method": "initialized" })).await?;
+
+    let mut models = Vec::new();
+    let mut seen_models = HashSet::new();
+    let mut seen_cursors = HashSet::new();
+    let mut cursor: Option<String> = None;
+    let mut id = 1;
+    loop {
+        write_codex_rpc(stdin, json!({
+            "id": id, "method": "model/list", "params": { "cursor": cursor, "includeHidden": false }
+        })).await?;
+        let result = read_codex_rpc(&mut lines, id).await?;
+        let data = result
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                AppError::Other("The Codex app server returned an invalid model catalog.".into())
+            })?;
+        for model in data {
+            if model.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if let Some(id) = model
+                .get("model")
+                .or_else(|| model.get("id"))
+                .and_then(Value::as_str)
+            {
+                if !id.is_empty() && seen_models.insert(id.to_owned()) {
+                    models.push(id.to_owned());
+                }
+            }
+        }
+        let Some(next) = result.get("nextCursor").and_then(Value::as_str) else {
+            return Ok(models);
+        };
+        if !seen_cursors.insert(next.to_owned()) {
+            return Err(AppError::Other(
+                "The Codex model catalog repeated a page.".into(),
+            ));
+        }
+        cursor = Some(next.to_owned());
+        id += 1;
+    }
+}
+
+#[tauri::command]
+pub async fn ai_key_status() -> AppResult<bool> {
+    Ok(creds::load_ai_key()?.is_some())
+}
+
+#[tauri::command]
+pub async fn ai_key_set(key: String) -> AppResult<()> {
+    creds::save_ai_key(&key, false)
+}
+
+#[tauri::command]
+pub async fn ai_key_migrate(key: String) -> AppResult<()> {
+    creds::save_ai_key(&key, true)
+}
+
+#[tauri::command]
+pub async fn ai_key_clear() -> AppResult<()> {
+    creds::delete_ai_key()
+}
+
 /// Run a one-shot review/answer with the chosen provider and return the
 /// final message as text. The prompt is fully self-contained (it embeds the
 /// diff), so the agents never need to touch the filesystem.
@@ -246,7 +369,6 @@ pub async fn ai_review(
     cwd: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<String> {
     run_provider(
@@ -255,7 +377,6 @@ pub async fn ai_review(
         cwd.as_deref(),
         base_url,
         model,
-        api_key,
         timeout_secs,
     )
     .await
@@ -279,7 +400,6 @@ pub async fn ai_review_bg(
     cwd: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<()> {
     {
@@ -303,7 +423,6 @@ pub async fn ai_review_bg(
             cwd.as_deref(),
             base_url,
             model,
-            api_key,
             timeout_secs,
         )
         .await;
@@ -869,11 +988,10 @@ async fn run_gemini(
 /// Any OpenAI-compatible chat endpoint: Ollama / LM Studio (local), OpenRouter,
 /// DeepSeek, Groq, etc. Pure HTTP — no CLI, no repo access (reasons over the
 /// embedded diff only). `base_url` is the API root (…/v1); the key is optional.
-async fn run_openai_compatible(
+pub(crate) async fn run_openai_compatible(
     prompt: &str,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<String> {
     let base = base_url.unwrap_or_default();
@@ -891,6 +1009,7 @@ async fn run_openai_compatible(
         ));
     }
 
+    let api_key = creds::load_ai_key()?;
     let url = format!("{base}/chat/completions");
     let body = serde_json::json!({
         "model": model,
@@ -961,7 +1080,6 @@ pub async fn ai_stream(
     cwd: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<()> {
     {
@@ -996,7 +1114,6 @@ pub async fn ai_stream(
             cwd.as_deref(),
             base_url,
             model,
-            api_key,
             timeout_secs,
         )
         .await;
@@ -1033,17 +1150,15 @@ async fn stream_provider(
     cwd: Option<&str>,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<(String, Option<f64>)> {
     match provider {
         "claude" => stream_claude(app, key, prompt, cwd, model.as_deref(), timeout_secs).await,
         "codex" => stream_codex(app, key, prompt, cwd, model.as_deref(), timeout_secs).await,
         "agy" => stream_agy(app, key, prompt, cwd, model.as_deref(), timeout_secs).await,
-        "openai" => stream_openai(app, key, prompt, base_url, model, api_key, timeout_secs).await,
+        "openai" => stream_openai(app, key, prompt, base_url, model, timeout_secs).await,
         other => {
-            let text =
-                run_provider(other, prompt, cwd, base_url, model, api_key, timeout_secs).await?;
+            let text = run_provider(other, prompt, cwd, base_url, model, timeout_secs).await?;
             let _ = app.emit("ai:chunk", serde_json::json!({ "key": key, "delta": text }));
             Ok((text, None))
         }
@@ -1373,6 +1488,7 @@ async fn stream_codex(
     let mut lines = BufReader::new(stdout).lines();
 
     let idle = resolve_timeout(timeout_secs, run_timeout(cwd));
+    let mut failure = None;
     let read = async {
         loop {
             let line = match tokio::time::timeout(idle, lines.next_line()).await {
@@ -1431,6 +1547,14 @@ async fn stream_codex(
                         }),
                     );
                 }
+                Some("turn.failed") => {
+                    if let Some(message) = v.pointer("/error/message").and_then(Value::as_str) {
+                        failure = Some(message.to_owned());
+                    }
+                }
+                Some("error") if failure.is_none() => {
+                    failure = v.get("message").and_then(Value::as_str).map(str::to_owned);
+                }
                 _ => {}
             }
         }
@@ -1446,13 +1570,10 @@ async fn stream_codex(
         .await
         .map_err(|e| AppError::Other(format!("wait codex: {e}")))?;
     let stderr = stderr_task.await.unwrap_or_default();
+    let detail = failure.unwrap_or_else(|| String::from_utf8_lossy(&stderr).into_owned());
     if !status.success() {
         let _ = tokio::fs::remove_file(&out_path).await;
-        return Err(cli_error(
-            "codex",
-            &exit_code(&status),
-            &String::from_utf8_lossy(&stderr),
-        ));
+        return Err(cli_error("codex", &exit_code(&status), &detail));
     }
     let text = tokio::fs::read_to_string(&out_path)
         .await
@@ -1460,11 +1581,7 @@ async fn stream_codex(
     let _ = tokio::fs::remove_file(&out_path).await;
     let text = text.trim().to_string();
     if text.is_empty() {
-        return Err(cli_error(
-            "codex",
-            &exit_code(&status),
-            &String::from_utf8_lossy(&stderr),
-        ));
+        return Err(cli_error("codex", &exit_code(&status), &detail));
     }
     let _ = app.emit("ai:chunk", serde_json::json!({ "key": key, "delta": text }));
     Ok((text, None))
@@ -1710,7 +1827,6 @@ async fn stream_openai(
     prompt: &str,
     base_url: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
     timeout_secs: Option<u64>,
 ) -> AppResult<(String, Option<f64>)> {
     let base = base_url.unwrap_or_default();
@@ -1727,6 +1843,7 @@ async fn stream_openai(
             "No model configured — set a Model in Settings → AI review.".into(),
         ));
     }
+    let api_key = creds::load_ai_key()?;
     let url = format!("{base}/chat/completions");
     let body = serde_json::json!({
         "model": model,
@@ -1869,6 +1986,59 @@ pub fn path_is_dir(path: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn codex_catalog_returns_picker_models_across_pages() {
+        use serde_json::{json, Value};
+        let (client, server) = tokio::io::duplex(4096);
+        let (client_reader, mut client_writer) = tokio::io::split(client);
+        let (server_reader, mut server_writer) = tokio::io::split(server);
+        let server = async {
+            let mut requests = BufReader::new(server_reader).lines();
+            let mut next = async || -> Value {
+                serde_json::from_str(&requests.next_line().await.unwrap().unwrap()).unwrap()
+            };
+            let init = next().await;
+            assert_eq!(init["method"], "initialize");
+            server_writer
+                .write_all(b"{\"id\":0,\"result\":{}}\n")
+                .await
+                .unwrap();
+            assert_eq!(next().await["method"], "initialized");
+            let first = next().await;
+            assert_eq!(first["method"], "model/list");
+            assert_eq!(first["params"]["includeHidden"], false);
+            let page = json!({ "id": first["id"], "result": {
+                "data": [
+                    { "id": "sol-catalog-id", "model": "gpt-6.2-sol" },
+                    { "id": "hidden", "model": "private-model", "hidden": true }
+                ],
+                "nextCursor": "second-page"
+            } });
+            server_writer
+                .write_all(format!("{page}\n").as_bytes())
+                .await
+                .unwrap();
+            let second = next().await;
+            assert_eq!(second["params"]["cursor"], "second-page");
+            let page = json!({ "id": second["id"], "result": {
+                "data": [
+                    { "model": "gpt-6.2-sol" },
+                    { "id": "astra-catalog-id", "model": "gpt-6.2-astra" }
+                ],
+                "nextCursor": null
+            } });
+            server_writer
+                .write_all(format!("{page}\n").as_bytes())
+                .await
+                .unwrap();
+        };
+        let (models, ()) = tokio::join!(
+            read_codex_models(&mut client_writer, BufReader::new(client_reader)),
+            server,
+        );
+        assert_eq!(models.unwrap(), ["gpt-6.2-sol", "gpt-6.2-astra"]);
+    }
 
     #[test]
     fn test_provider_bin_mapping() {

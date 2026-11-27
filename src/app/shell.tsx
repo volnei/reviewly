@@ -14,6 +14,7 @@ import { Palette } from "@/app/palette";
 import { usePrSync } from "@/app/pr-sync";
 import { Rail } from "@/app/rail";
 import { isChatWindow, VIEW_PATHS } from "@/app/router";
+import { settingsCategoryStore } from "@/app/settings-navigation";
 import { useTeamsPlan } from "@/app/teams-billing";
 import { TitleBar } from "@/app/title-bar";
 import { toast } from "@/app/toast";
@@ -23,6 +24,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { run, runtime } from "@/effect/runtime";
 import { DependabotDone, Viewer } from "@/effect/schema";
+import { Ai } from "@/effect/services/Ai";
 import { AppSettings } from "@/effect/services/AppSettings";
 import { Auth, authStore, useAuth } from "@/effect/services/Auth";
 import { prefsStore, usePrefs } from "@/effect/services/Prefs";
@@ -73,6 +75,30 @@ function useTeamsThemeEntitlement() {
 }
 
 function MainShell() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    let mounted = true;
+    void run(Effect.flatMap(Ai, (ai) => ai.migrateLegacyKey))
+      .then(() => {
+        if (mounted && prefsStore.get().ai.keyNeedsRotation) {
+          toast.act(
+            "Rotate your old AI API key",
+            "Open Settings",
+            () => {
+              settingsCategoryStore.set("assistant");
+              void navigate({ to: "/settings" });
+            },
+            "The old key was stored in plain text. Rotate it with your provider.",
+          );
+        }
+      })
+      .catch((error) => {
+        if (mounted) toast.fail("Could not move the old AI API key", error);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [navigate]);
   useAuthBootstrap();
   useBackendSettingsSync();
   usePrSync();

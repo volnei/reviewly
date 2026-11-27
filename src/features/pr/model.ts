@@ -79,7 +79,7 @@ export function prefetchPull(qc: QueryClient, ref: PrRef) {
 }
 
 /** Everything the PR page reads, as parallel queries. The page draws what has arrived. */
-export function usePullRequest(ref: PrRef) {
+export function usePullRequest(ref: PrRef, enabled = true) {
   const key = (name: string) => ["pull", ref.owner, ref.repo, ref.number, name] as const;
   const gh =
     <A>(f: (g: typeof GitHub.Service) => Effect.Effect<A, unknown, GitHub>) =>
@@ -87,32 +87,35 @@ export function usePullRequest(ref: PrRef) {
       run(Effect.flatMap(GitHub, f));
   const [pull, files, reviewComments, reviewThreads, reviews, issueComments, commits] = useQueries({
     queries: [
-      { queryKey: key("detail"), queryFn: gh((g) => g.pull(ref)), staleTime: 60_000 },
-      { queryKey: key("files"), queryFn: gh((g) => g.files(ref)), staleTime: 60_000 },
+      { queryKey: key("detail"), queryFn: gh((g) => g.pull(ref)), staleTime: 60_000, enabled },
+      { queryKey: key("files"), queryFn: gh((g) => g.files(ref)), staleTime: 60_000, enabled },
       {
         queryKey: key("review-comments"),
         queryFn: gh((g) => g.reviewComments(ref)),
         staleTime: 30_000,
+        enabled,
       },
       {
         queryKey: key("review-threads"),
         queryFn: gh((g) => g.reviewThreads(ref)),
         staleTime: 30_000,
+        enabled,
       },
-      { queryKey: key("reviews"), queryFn: gh((g) => g.reviews(ref)), staleTime: 30_000 },
+      { queryKey: key("reviews"), queryFn: gh((g) => g.reviews(ref)), staleTime: 30_000, enabled },
       {
         queryKey: key("issue-comments"),
         queryFn: gh((g) => g.issueComments(ref)),
         staleTime: 30_000,
+        enabled,
       },
-      { queryKey: key("commits"), queryFn: gh((g) => g.commits(ref)), staleTime: 120_000 },
+      { queryKey: key("commits"), queryFn: gh((g) => g.commits(ref)), staleTime: 120_000, enabled },
     ],
   });
   const sha = pull.data?.head.sha;
   const checks = useQuery<S.CheckRuns>({
     queryKey: key(`checks:${sha ?? ""}`),
     queryFn: gh((g) => g.checks(ref.owner, ref.repo, sha ?? "")),
-    enabled: !!sha,
+    enabled: enabled && !!sha,
     staleTime: 10_000,
     // Running CI is a live surface. Poll quickly while work is in flight, then
     // stop completely as soon as the head commit settles.

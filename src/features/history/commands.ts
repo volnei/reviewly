@@ -112,8 +112,8 @@ export function recordCompletedCommand(
     case "gh_rerun_check":
       github("Re-ran checks");
       return;
-    case "gh_resolve_conflicts_ai":
-      local("Resolved pull request conflicts");
+    case "gh_commit_conflict_resolution":
+      github("Pushed conflict resolution");
       return;
     case "gh_pr_checkout":
       local("Checked out pull request", `${basename(path) ?? "Repository"} · #${args.number}`);

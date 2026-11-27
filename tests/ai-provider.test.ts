@@ -29,11 +29,12 @@ describe("AI Providers registry & compatibility", () => {
     const decoded = Schema.decodeUnknownSync(Prefs.fields.ai)({
       provider: "gemini",
       model: "gemini-2.5-flash",
-      apiKey: "",
+      keyNeedsRotation: false,
       baseUrl: "",
       timeoutSecs: 0,
       instructions: "",
-      preread: true,
+      prereadConsent: "",
+      prereadNeedsConsent: false,
       autoTour: false,
       suggestionAction: "draft",
     });
@@ -44,11 +45,12 @@ describe("AI Providers registry & compatibility", () => {
     const decoded = Schema.decodeUnknownSync(Prefs.fields.ai)({
       provider,
       model: "gemini-3.8-flash-high",
-      apiKey: "",
+      keyNeedsRotation: false,
       baseUrl: "",
       timeoutSecs: 0,
       instructions: "",
-      preread: true,
+      prereadConsent: "",
+      prereadNeedsConsent: false,
       autoTour: false,
       suggestionAction: "draft",
     });

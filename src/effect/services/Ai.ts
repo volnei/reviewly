@@ -1,7 +1,12 @@
 import { Cause, Context, Data, Effect, Layer, Queue, Schema, Stream } from "effect";
 import { Tauri } from "../Tauri";
 import * as S from "../schema";
-import { PrefsService } from "./Prefs";
+import {
+  finishLegacyAiKeyMigration,
+  legacyAiKey,
+  PrefsService,
+  readAheadEnabled,
+} from "./Prefs";
 import { APP_STORE } from "@/lib/edition";
 
 /**
@@ -32,7 +37,7 @@ export const providerName = (p: string): string =>
 export const MODEL_SUGGESTIONS: Record<Provider, ReadonlyArray<string>> = {
   cursor: [],
   claude: ["sonnet", "opus", "haiku", "claude-opus-5", "claude-sonnet-5", "claude-fable-5-1"],
-  codex: ["gpt-5-codex", "gpt-5", "o3", "o4-mini"],
+  codex: [],
   agy: [
     "gemini-3.8-flash-high",
     "gemini-3.8-flash-medium",
@@ -71,12 +76,18 @@ export class Ai extends Context.Service<
   Ai,
   {
     readonly available: (provider: string) => Effect.Effect<boolean>;
+    readonly codexModels: Effect.Effect<ReadonlyArray<string>, AiError>;
+    readonly migrateLegacyKey: Effect.Effect<void, AiError>;
+    readonly keyStatus: Effect.Effect<boolean, AiError>;
+    readonly setKey: (key: string) => Effect.Effect<void, AiError>;
+    readonly clearKey: Effect.Effect<void, AiError>;
     /** Deltas as they come; ends when the model is done, fails when it couldn't answer. */
     readonly stream: (
       key: string,
       prompt: string,
       cwd?: string,
       onProgress?: (progress: AiProgress) => void,
+      requiredConsent?: string,
     ) => Stream.Stream<string, AiError>;
     /** Explicit edit mode for a local implementation workflow. Never commits or pushes. */
     readonly apply: (prompt: string, cwd: string) => Effect.Effect<string, AiError>;
@@ -89,6 +100,59 @@ export const AiLive = Layer.effect(
   Effect.gen(function* () {
     const t = yield* Tauri;
     const prefs = yield* PrefsService;
+    const commandError = (error: { message: string }) => new AiError({ message: error.message });
+
+    const codexModels = t
+      .invoke("ai_codex_models", {}, Schema.Array(Schema.String))
+      .pipe(Effect.mapError(commandError));
+
+    const finishMigration = (key: string) =>
+      Effect.try({
+        try: () => finishLegacyAiKeyMigration(key),
+        catch: () =>
+          new AiError({
+            message: "Could not remove the old API key from preferences. Try again in Settings.",
+          }),
+      });
+
+    let migration: Promise<void> | undefined;
+    const migrateLegacyKey = Effect.tryPromise({
+      try: () => {
+        const key = t.native ? legacyAiKey() : null;
+        if (!key) return Promise.resolve();
+        migration ??= Effect.runPromise(
+          t.invoke("ai_key_migrate", { key }, S.Unit).pipe(
+            Effect.mapError(commandError),
+            Effect.andThen(finishMigration(key)),
+          ),
+        ).finally(() => {
+          migration = undefined;
+        });
+        return migration;
+      },
+      catch: (error) =>
+        error instanceof AiError
+          ? error
+          : new AiError({ message: "Could not move the old API key to the OS credential store." }),
+    });
+
+    const keyStatus = migrateLegacyKey.pipe(
+      Effect.andThen(t.invoke("ai_key_status", {}, Schema.Boolean).pipe(Effect.mapError(commandError))),
+    );
+
+    const changeKey = (key?: string) =>
+      Effect.gen(function* () {
+        yield* migrateLegacyKey.pipe(Effect.orElseSucceed(() => undefined));
+        const pending = t.native ? legacyAiKey() : null;
+        // Remove the old copy before a clear so a failed prefs write can't
+        // restore the credential on the next launch.
+        if (pending && key === undefined) yield* finishMigration(pending);
+        yield* (key === undefined
+          ? t.invoke("ai_key_clear", {}, S.Unit)
+          : t.invoke("ai_key_set", { key }, S.Unit)
+        ).pipe(Effect.mapError(commandError));
+        if (pending && key !== undefined) yield* finishMigration(pending);
+      });
 
     const available = (provider: string) =>
       t
@@ -106,6 +170,7 @@ export const AiLive = Layer.effect(
       prompt: string,
       cwd?: string,
       onProgress?: (progress: AiProgress) => void,
+      requiredConsent?: string,
     ) =>
       Stream.callback<string, AiError>((queue) =>
         Effect.gen(function* () {
@@ -154,7 +219,12 @@ export const AiLive = Layer.effect(
               unCancel();
             }),
           );
+          if ((yield* prefs.get).ai.provider === "openai") yield* migrateLegacyKey;
           const a = (yield* prefs.get).ai;
+          if (requiredConsent && (!readAheadEnabled(a) || a.prereadConsent !== requiredConsent)) {
+            Queue.endUnsafe(queue);
+            return;
+          }
           yield* t
             .invoke(
               "ai_stream",
@@ -165,7 +235,6 @@ export const AiLive = Layer.effect(
                 cwd: cwd ?? null,
                 baseUrl: a.baseUrl || null,
                 model: a.model || null,
-                apiKey: a.apiKey || null,
                 timeoutSecs: a.timeoutSecs > 0 ? a.timeoutSecs : null,
               },
               S.Unit,
@@ -191,6 +260,16 @@ export const AiLive = Layer.effect(
           .pipe(Effect.mapError((error) => new AiError({ message: error.message })));
       });
 
-    return { available, stream, apply, cancel };
+    return {
+      available,
+      codexModels,
+      migrateLegacyKey,
+      keyStatus,
+      setKey: changeKey,
+      clearKey: changeKey(),
+      stream,
+      apply,
+      cancel,
+    };
   }),
 );

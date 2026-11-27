@@ -56,8 +56,8 @@ export function parsePatch(patch: string | null | undefined): Hunk[] {
         text: raw.slice(1),
       });
       oldLine++;
-    } else {
-      // context (space prefix) or empty
+    } else if (raw.startsWith(" ")) {
+      // A marker for a missing final newline does not consume a line.
       current.lines.push({
         kind: "context",
         oldLine,

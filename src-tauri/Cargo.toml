@@ -45,6 +45,7 @@ tauri-plugin-clipboard-manager = "2.3.2"
 tauri-plugin-window-state = "2"
 base64 = "0.22"
 urlencoding = "2"
+tempfile = "3"
 # Direct-download build only — the Mac App Store edition (`appstore`) updates
 # through the store and registers login items with SMAppService instead.
 tauri-plugin-updater = { version = "2.10.1", optional = true, default-features = false, features = ["native-tls"] }

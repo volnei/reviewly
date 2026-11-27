@@ -118,6 +118,16 @@ const localRepo = createRoute({
   },
   component: lazyRouteComponent(() => import("@/screens/local-repo"), "LocalRepoScreen"),
 });
+const branchReview = createRoute({
+  getParentRoute: () => root,
+  path: "/local/$id/review",
+  beforeLoad: localOnly,
+  validateSearch: (search: Record<string, unknown>): { head?: string; base?: string } => ({
+    head: typeof search.head === "string" ? search.head : undefined,
+    base: typeof search.base === "string" ? search.base : undefined,
+  }),
+  component: lazyRouteComponent(() => import("@/screens/branch-review"), "BranchReviewScreen"),
+});
 const settings = createRoute({
   getParentRoute: () => root,
   path: "/settings",
@@ -158,6 +168,7 @@ const routeTree = root.addChildren([
   environments,
   local,
   localRepo,
+  branchReview,
   settings,
   firstRun,
   pr,

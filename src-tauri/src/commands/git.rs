@@ -75,6 +75,11 @@ Aborting
 /// Shells out to the system `git` (same approach as the AI CLIs) — no extra
 /// plugin/capability.
 async fn run_git(path: &str, args: &[&str], timeout: Duration) -> AppResult<String> {
+    let stdout = run_git_stdout(path, args, timeout).await?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+}
+
+async fn run_git_stdout(path: &str, args: &[&str], timeout: Duration) -> AppResult<Vec<u8>> {
     let mut cmd = crate::commands::ai::cli_command("git");
     cmd.arg("-C").arg(path);
     for a in args {
@@ -96,11 +101,11 @@ async fn run_git(path: &str, args: &[&str], timeout: Duration) -> AppResult<Stri
             }
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
 }
 
 /// `git` with the standard (short) timeout, for local operations.
-async fn git(path: &str, args: &[&str]) -> AppResult<String> {
+pub(crate) async fn git(path: &str, args: &[&str]) -> AppResult<String> {
     run_git(path, args, GIT_TIMEOUT).await
 }
 
@@ -822,55 +827,6 @@ pub fn dependabot_inflight(state: State<'_, AppState>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Let the AI resolve a PR's merge conflicts: check the PR out locally, merge
-/// its base (which conflicts), have Claude (edit + shell) resolve every conflict
-/// and re-run build/tests, then commit the merge and push it to the PR branch —
-/// updating the existing PR in place. Returns the agent's summary. Needs push
-/// access to the PR's branch (i.e. works on your own PRs).
-#[tauri::command]
-pub async fn gh_resolve_conflicts_ai(path: String, number: u64, base: String) -> AppResult<String> {
-    gh(&path, &["pr", "checkout", &number.to_string()]).await?;
-    git_net(&path, &["fetch", "origin", &base]).await?;
-
-    // `git merge` exits non-zero on conflicts (the case we want); a clean Ok
-    // means there was nothing to resolve.
-    let target = format!("origin/{base}");
-    if git(&path, &["merge", "--no-edit", &target]).await.is_ok() {
-        return Err(AppError::Other(
-            "No conflicts to resolve — the branch already merges cleanly.".into(),
-        ));
-    }
-    let unmerged = git(&path, &["diff", "--name-only", "--diff-filter=U"]).await?;
-    if unmerged.trim().is_empty() {
-        let _ = git(&path, &["merge", "--abort"]).await;
-        return Err(AppError::Other(
-            "Couldn't start the merge to resolve (no conflicts detected).".into(),
-        ));
-    }
-
-    let prompt = format!(
-        "This git repository is mid-merge with conflicts (merging origin/{base} into the PR branch). \
-         Resolve EVERY conflict by editing the files — keep both sides' intent correct, don't blindly pick one side. \
-         Remove all conflict markers, then run the project's build and tests to confirm it works and fix any fallout. \
-         Do NOT run `git commit`, `git merge --continue`, or `git merge --abort` — just leave the conflicts resolved in the working tree."
-    );
-    let summary = crate::commands::ai::apply_with_claude(&prompt, &path).await?;
-
-    let still = git(&path, &["diff", "--name-only", "--diff-filter=U"]).await?;
-    if !still.trim().is_empty() {
-        let _ = git(&path, &["merge", "--abort"]).await;
-        return Err(AppError::Other(format!(
-            "The AI couldn't fully resolve the conflicts — {} file(s) still conflicting, merge aborted (nothing committed).",
-            still.lines().count()
-        )));
-    }
-
-    git(&path, &["add", "-A"]).await?;
-    git(&path, &["commit", "--no-edit"]).await?;
-    git_net(&path, &["push"]).await?;
-    Ok(summary)
-}
-
 /// Check out an existing PR into the local clone (`gh pr checkout <n>`).
 #[tauri::command]
 pub async fn gh_pr_checkout(path: String, number: u64) -> AppResult<()> {
@@ -878,44 +834,16 @@ pub async fn gh_pr_checkout(path: String, number: u64) -> AppResult<()> {
     Ok(())
 }
 
-/// Prepare a PR for an explicitly requested local auto-fix. Refuse to mix the
-/// run with existing work. When GitHub reports conflicts, leave the repository
-/// in the merge state the implementation agent needs to resolve; the caller
-/// validates the result and aborts the merge if the agent fails.
+/// Check out a PR for local Auto-fix after protecting existing local work.
 #[tauri::command]
-pub async fn gh_prepare_pr_autofix(
-    path: String,
-    number: u64,
-    base: String,
-    prepare_conflicts: bool,
-) -> AppResult<()> {
+pub async fn gh_prepare_pr_autofix(path: String, number: u64) -> AppResult<()> {
     let dirty = git(&path, &["status", "--porcelain"]).await?;
-    if !dirty.trim().is_empty() {
+    if !dirty.is_empty() {
         return Err(AppError::Other(
             "Review or stash the existing local changes before running Auto-fix.".into(),
         ));
     }
     gh(&path, &["pr", "checkout", &number.to_string()]).await?;
-    if !prepare_conflicts {
-        return Ok(());
-    }
-    git_net(&path, &["fetch", "origin", &base]).await?;
-    let target = format!("origin/{base}");
-    // Never create a commit here. Even a clean merge remains staged for the
-    // user to inspect alongside the agent's edits.
-    if git(&path, &["merge", "--no-commit", "--no-ff", &target])
-        .await
-        .is_ok()
-    {
-        return Ok(());
-    }
-    let unmerged = git(&path, &["diff", "--name-only", "--diff-filter=U"]).await?;
-    if unmerged.trim().is_empty() {
-        let _ = git(&path, &["merge", "--abort"]).await;
-        return Err(AppError::Other(
-            "Couldn't prepare the base merge for Auto-fix.".into(),
-        ));
-    }
     Ok(())
 }
 
@@ -1864,4 +1792,319 @@ pub async fn git_blame_lines(
         lines.push(b);
     }
     Ok(lines)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchReviewRefs {
+    current: String,
+    default_base: Option<String>,
+    refs: Vec<String>,
+    remotes: Vec<BranchReviewRemote>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchReviewRemote {
+    name: String,
+    url: String,
+    push_url: String,
+}
+
+#[tauri::command]
+pub async fn git_branch_review_refs(path: String) -> AppResult<BranchReviewRefs> {
+    let current = git(&path, &["symbolic-ref", "--quiet", "HEAD"])
+        .await
+        .unwrap_or_default();
+    let refs = git(
+        &path,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await?
+    .lines()
+    .filter_map(|line| {
+        let (name, target) = line.split_once('\t').unwrap_or((line, ""));
+        target.is_empty().then(|| name.to_owned())
+    })
+    .collect::<Vec<_>>();
+    let default_base = git(
+        &path,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )
+    .await
+    .ok()
+    .filter(|name| refs.contains(name))
+    .or_else(|| {
+        ["refs/heads/main", "refs/heads/master", "refs/heads/trunk"]
+            .into_iter()
+            .find(|name| refs.iter().any(|r| r == name))
+            .map(str::to_string)
+    });
+    let mut remotes = Vec::new();
+    for name in git(&path, &["remote"]).await?.lines() {
+        let Ok(url) = git(&path, &["remote", "get-url", "--", name]).await else {
+            continue;
+        };
+        let push_url = git(&path, &["remote", "get-url", "--push", "--", name])
+            .await
+            .unwrap_or_else(|_| url.clone());
+        remotes.push(BranchReviewRemote {
+            name: name.to_owned(),
+            url,
+            push_url,
+        });
+    }
+    Ok(BranchReviewRefs {
+        current,
+        default_base,
+        refs,
+        remotes,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchReview {
+    head_sha: String,
+    base_sha: String,
+    merge_base: String,
+    files: Vec<crate::clients::github::PullFile>,
+}
+
+#[tauri::command]
+pub async fn git_branch_review(
+    path: String,
+    head: String,
+    base: String,
+) -> AppResult<BranchReview> {
+    let resolve = |r: String| {
+        let path = path.as_str();
+        async move {
+            if !r.starts_with("refs/heads/") && !r.starts_with("refs/remotes/") {
+                return Err(AppError::Other("Choose a branch ref".into()));
+            }
+            git(path, &["check-ref-format", &r]).await?;
+            git(
+                path,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{r}^{{commit}}"),
+                ],
+            )
+            .await
+        }
+    };
+    let (head_sha, base_sha) = tokio::try_join!(resolve(head), resolve(base))?;
+    let merge_base = git(&path, &["merge-base", &base_sha, &head_sha]).await?;
+    let bytes = run_git_stdout(
+        &path,
+        &[
+            "diff",
+            "--raw",
+            "--numstat",
+            "--patch",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--find-renames",
+            "--submodule=short",
+            "--unified=3",
+            "--output-indicator-new=+",
+            "--output-indicator-old=-",
+            "--output-indicator-context= ",
+            "-z",
+            &merge_base,
+            &head_sha,
+            "--",
+        ],
+        GIT_TIMEOUT,
+    )
+    .await?;
+    let files = parse_branch_review_diff(&String::from_utf8_lossy(&bytes))?;
+    Ok(BranchReview {
+        head_sha,
+        base_sha,
+        merge_base,
+        files,
+    })
+}
+
+fn parse_branch_review_diff(output: &str) -> AppResult<Vec<crate::clients::github::PullFile>> {
+    use crate::clients::github::PullFile;
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Git emits raw entries, then numstat, then a NUL separator and patches.
+    // The three sections share the same order. NUL-delimited raw names preserve spaces and tabs.
+    let bad_diff = || AppError::Other("Could not read the local comparison".into());
+    let (metadata, patch_output) = output.split_once("\0\0").ok_or_else(bad_diff)?;
+    let mut fields = metadata.split('\0').peekable();
+    let mut files = Vec::new();
+    while fields.peek().is_some_and(|field| field.starts_with(':')) {
+        let status = fields
+            .next()
+            .and_then(|s| s.split_whitespace().last())
+            .ok_or_else(bad_diff)?;
+        let first_name = fields.next().ok_or_else(bad_diff)?.to_owned();
+        let (filename, previous_filename) = if status.starts_with(['R', 'C']) {
+            (
+                fields.next().ok_or_else(bad_diff)?.to_owned(),
+                Some(first_name),
+            )
+        } else {
+            (first_name, None)
+        };
+        let status = match status.as_bytes()[0] {
+            b'A' => "added",
+            b'D' => "removed",
+            b'R' => "renamed",
+            b'C' => "copied",
+            _ => "modified",
+        };
+        files.push(PullFile {
+            filename,
+            previous_filename,
+            status: status.into(),
+            sha: None,
+            additions: 0,
+            deletions: 0,
+            changes: 0,
+            blob_url: None,
+            raw_url: None,
+            patch: None,
+        });
+    }
+    let mut patches = patch_output.split("\ndiff --git ");
+    for file in &mut files {
+        let mut stat = fields.next().ok_or_else(bad_diff)?.splitn(3, '\t');
+        file.additions = stat.next().ok_or_else(bad_diff)?.parse().unwrap_or(0);
+        file.deletions = stat.next().ok_or_else(bad_diff)?.parse().unwrap_or(0);
+        file.changes = file.additions + file.deletions;
+        if stat.next().ok_or_else(bad_diff)?.is_empty() {
+            fields.next().ok_or_else(bad_diff)?;
+            fields.next().ok_or_else(bad_diff)?;
+        }
+        let patch = patches.next().ok_or_else(bad_diff)?;
+        file.patch = patch
+            .find("\n@@ ")
+            .map(|start| patch[start + 1..].to_owned());
+    }
+    if fields.next().is_some() || patches.next().is_some() {
+        return Err(bad_diff());
+    }
+    Ok(files)
+}
+
+#[tauri::command]
+pub async fn git_branch_review_file(path: String, head: String, file: String) -> AppResult<String> {
+    if ![40, 64].contains(&head.len()) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::Other("Expected a commit ID".into()));
+    }
+    let object = format!("{head}:{file}");
+    let size = git(&path, &["cat-file", "-s", &object]).await?;
+    if size.parse::<u64>().unwrap_or(u64::MAX) > MAX_FILE_BYTES {
+        return Err(AppError::Other("This file is too large to expand".into()));
+    }
+    let bytes = run_git_stdout(&path, &["cat-file", "blob", &object], GIT_TIMEOUT).await?;
+    if bytes.contains(&0) {
+        return Err(AppError::Other("This file is binary".into()));
+    }
+    String::from_utf8(bytes).map_err(|_| AppError::Other("This file is not UTF-8".into()))
+}
+
+#[cfg(test)]
+mod branch_review_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reviews_commits_without_switching_or_reading_the_working_tree() {
+        let dir = std::env::temp_dir().join(format!(
+            "reviewly-branch-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.to_str().unwrap();
+        git(path, &["init", "-b", "main"]).await.unwrap();
+        git(
+            path,
+            &["config", "user.email", "branch-review@example.test"],
+        )
+        .await
+        .unwrap();
+        git(path, &["config", "user.name", "Branch Review"])
+            .await
+            .unwrap();
+        std::fs::write(dir.join("old name.txt"), "before\n1\n2\n3\n4\n5\n6\n7\n").unwrap();
+        git(path, &["add", "."]).await.unwrap();
+        git(path, &["commit", "-m", "Base"]).await.unwrap();
+        let merge_base = git(path, &["rev-parse", "HEAD"]).await.unwrap();
+        git(path, &["switch", "-c", "unpublished/topic"])
+            .await
+            .unwrap();
+        git(path, &["mv", "old name.txt", "new name.txt"])
+            .await
+            .unwrap();
+        std::fs::write(dir.join("new name.txt"), "after  \n1\n2\n3\n4\n5\n6\n7\n").unwrap();
+        std::fs::write(dir.join("binary"), b"a\0b").unwrap();
+        git(path, &["add", "."]).await.unwrap();
+        git(path, &["commit", "-m", "Topic"]).await.unwrap();
+        git(path, &["switch", "main"]).await.unwrap();
+        std::fs::write(dir.join("main-only"), "main\n").unwrap();
+        git(path, &["add", "."]).await.unwrap();
+        git(path, &["commit", "-m", "Main"]).await.unwrap();
+        std::fs::write(dir.join("old name.txt"), "dirty\n").unwrap();
+
+        let comparison = git_branch_review(
+            path.into(),
+            "refs/heads/unpublished/topic".into(),
+            "refs/heads/main".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(comparison.merge_base, merge_base);
+        assert_ne!(comparison.base_sha, merge_base);
+        assert_eq!(comparison.files.len(), 2);
+        assert_eq!(comparison.files[0].filename, "binary");
+        assert_eq!(comparison.files[0].patch, None);
+        let moved = &comparison.files[1];
+        assert_eq!(moved.status, "renamed");
+        assert_eq!(moved.previous_filename.as_deref(), Some("old name.txt"));
+        assert!(moved.patch.as_deref().unwrap().contains("+after  \n"));
+        let blob = git_branch_review_file(path.into(), comparison.head_sha, moved.filename.clone())
+            .await
+            .unwrap();
+        assert!(blob.starts_with("after  \n"));
+        assert!(blob.ends_with('\n'));
+        assert_eq!(
+            git(path, &["branch", "--show-current"]).await.unwrap(),
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("old name.txt")).unwrap(),
+            "dirty\n"
+        );
+        assert!(
+            git_branch_review(path.into(), "--help".into(), "refs/heads/main".into())
+                .await
+                .is_err()
+        );
+    }
 }

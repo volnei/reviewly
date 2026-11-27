@@ -17,9 +17,7 @@ pub const GITHUB_CLIENT_ID: &str = match option_env!("REVIEWLY_GITHUB_CLIENT_ID"
     None => "MISSING_CLIENT_ID",
 };
 
-// `workflow` is required to re-run GitHub Actions checks (the Actions API
-// rejects re-runs without it, even with repo write access).
-pub const SCOPE: &str = "repo read:user notifications workflow";
+pub const SCOPE: &str = "repo read:user notifications";
 
 const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
@@ -135,5 +133,15 @@ pub async fn poll(
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCOPE;
+
+    #[test]
+    fn standard_sign_in_does_not_request_workflow_editing() {
+        assert!(!SCOPE.split_whitespace().any(|scope| scope == "workflow"));
     }
 }

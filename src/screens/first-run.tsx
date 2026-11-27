@@ -49,6 +49,7 @@ function Connect() {
   const [kind, setKind] = useState<"cloud" | "enterprise">("cloud");
   const [enterpriseHost, setEnterpriseHost] = useState("");
   const [token, setToken] = useState("");
+  const [cloudToken, setCloudToken] = useState(false);
   const host =
     kind === "cloud"
       ? "github.com"
@@ -64,7 +65,7 @@ function Connect() {
     { enabled: !APP_STORE },
   );
   const [device, setDevice] = useState<DeviceStart | null>(null);
-  const [busy, setBusy] = useState<"device" | "cli" | null>(null);
+  const [busy, setBusy] = useState<"device" | "cli" | "token" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const startDevice = async () => {
@@ -94,7 +95,7 @@ function Connect() {
     }
   };
   const useToken = async () => {
-    setBusy("cli");
+    setBusy("token");
     setError(null);
     try {
       await run(Effect.flatMap(Auth, (a) => a.useToken(host, token)));
@@ -123,8 +124,11 @@ function Connect() {
             <button
               key={value}
               type="button"
+              disabled={busy !== null}
               onClick={() => {
                 setKind(value);
+                setToken("");
+                setCloudToken(false);
                 setDevice(null);
                 setError(null);
               }}
@@ -169,7 +173,7 @@ function Connect() {
           </div>
         ) : kind === "cloud" ? (
           <Button variant="default" size="default" onClick={startDevice} disabled={busy !== null}>
-            Sign in with GitHub
+            Sign in with GitHub (all accessible repositories)
           </Button>
         ) : null}
         {APP_STORE ? null : (
@@ -182,12 +186,41 @@ function Connect() {
             Use the GitHub CLI
           </Button>
         )}
-        {kind === "enterprise" ? (
+        {kind === "cloud" && !device ? (
+          <Button
+            variant="outline"
+            size="default"
+            aria-expanded={cloudToken}
+            disabled={busy !== null}
+            onClick={() => {
+              if (cloudToken) setToken("");
+              setCloudToken(!cloudToken);
+            }}
+          >
+            Use a repository-scoped token
+          </Button>
+        ) : null}
+        {kind === "cloud" && cloudToken && !device ? (
+          <p className="text-[12px] text-ink-3">
+            Select only the repositories you want to review. Use Contents read and Pull requests
+            read for browsing, and Pull requests write to submit reviews.
+            {" "}
+            <button
+              type="button"
+              className="underline"
+              onClick={() => safeOpenUrl("https://github.com/settings/personal-access-tokens/new")}
+            >
+              Create a fine-grained token
+            </button>
+          </p>
+        ) : null}
+        {kind === "enterprise" || (cloudToken && !device) ? (
           <div className="flex gap-2">
             <input
               value={token}
               onChange={(event) => setToken(event.target.value)}
-              placeholder="Personal access token"
+              placeholder={kind === "cloud" ? "Fine-grained personal access token" : "Personal access token"}
+              aria-label="Personal access token"
               type="password"
               autoComplete="off"
               className="h-8 min-w-0 flex-1 rounded-md border border-input bg-sink px-2.5 font-mono text-[12.5px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-edge"
@@ -196,7 +229,10 @@ function Connect() {
               variant="outline"
               size="default"
               onClick={useToken}
-              disabled={busy !== null || !host || !token.trim()}
+              disabled={
+                busy !== null || !host || !token.trim() ||
+                (kind === "cloud" && !token.trim().startsWith("github_pat_"))
+              }
             >
               Connect
             </Button>
@@ -226,6 +262,7 @@ function Connect() {
       {busy === "cli" ? (
         <p className="mt-3 text-[12.5px] text-ink-3">Asking gh for the token…</p>
       ) : null}
+      {busy === "token" ? <p className="mt-3 text-[12.5px] text-ink-3">Checking the token…</p> : null}
       {error ? <p className="mt-3 text-[12.5px] text-del">{error}</p> : null}
       <p className="mt-8 text-[12px] text-ink-3">
         The server and token go in the OS keychain and nowhere else.

@@ -25,6 +25,9 @@ export class GitHub extends Context.Service<
   {
     readonly dashboard: (repoQualifier: string) => Fx<S.Dashboard>;
     readonly repos: Fx<ReadonlyArray<string>>;
+    readonly branchReviewPulls: (
+      owner: string, repo: string, headRepo: string, head: string, base: string,
+    ) => Fx<ReadonlyArray<S.BranchReviewPull>>;
     readonly pull: (ref: PrRef) => Fx<S.PullDetail>;
     readonly files: (ref: PrRef) => Fx<ReadonlyArray<S.PullFile>>;
     readonly reviewComments: (ref: PrRef) => Fx<ReadonlyArray<S.ReviewComment>>;
@@ -128,7 +131,16 @@ export class GitHub extends Context.Service<
     readonly rerunJob: (owner: string, repo: string, jobId: number) => Fx<void>;
     readonly rerunFailedJobs: (owner: string, repo: string, runId: number) => Fx<void>;
     readonly rerunCheck: (owner: string, repo: string, checkRunId: number) => Fx<void>;
-    readonly resolveConflicts: (path: string, number: number, base: string) => Fx<string>;
+    readonly resolveConflicts: (ref: PrRef, input: {
+      headSha: string;
+      baseSha: string;
+      baseUrl: string;
+      model: string;
+      timeoutSecs: number | null;
+    }) => Fx<S.ConflictResolution>;
+    readonly getConflictResolution: (ref: PrRef) => Fx<S.ConflictResolution | null>;
+    readonly commitConflictResolution: (ref: PrRef, id: string, path: string) => Fx<void>;
+    readonly discardConflictResolution: (ref: PrRef, id: string) => Fx<void>;
     /** The stack this PR is a layer of, or null. GitHub's own model, not a guess from branches. */
     readonly stack: (ref: PrRef) => Fx<S.PullStack | null>;
     /** Every stack in a repository, to mark the layers in a list. */
@@ -162,6 +174,8 @@ export const GitHubLive = Layer.effect(
     return {
       dashboard: (repoQualifier) => t.invoke("gh_dashboard", { repoQualifier }, S.Dashboard),
       repos: t.invoke("gh_list_repos", {}, S.Strings),
+      branchReviewPulls: (owner, repo, headRepo, head, base) =>
+        t.invoke("gh_branch_review_pulls", { owner, repo, headRepo, head, base }, Schema.Array(S.BranchReviewPull)),
       pull: (ref) =>
         t.invoke("gh_get_pull", pr(ref), S.PullDetail).pipe(
           Effect.tap((pull) => {
@@ -340,8 +354,14 @@ export const GitHubLive = Layer.effect(
         t.invoke("gh_rerun_failed_jobs", { owner, repo, runId }, S.Unit).pipe(unit),
       rerunCheck: (owner, repo, checkRunId) =>
         t.invoke("gh_rerun_check", { owner, repo, checkRunId }, S.Unit).pipe(unit),
-      resolveConflicts: (path, number, base) =>
-        t.invoke("gh_resolve_conflicts_ai", { path, number, base }, Schema.String),
+      resolveConflicts: (ref, input) =>
+        t.invoke("gh_resolve_conflicts_ai", { ...pr(ref), ...input }, S.ConflictResolution),
+      getConflictResolution: (ref) =>
+        t.invoke("gh_get_conflict_resolution", pr(ref), Schema.NullOr(S.ConflictResolution)),
+      commitConflictResolution: (ref, id, path) =>
+        t.invoke("gh_commit_conflict_resolution", { ...pr(ref), id, path }, S.Unit).pipe(unit),
+      discardConflictResolution: (ref, id) =>
+        t.invoke("gh_discard_conflict_resolution", { ...pr(ref), id }, S.Unit).pipe(unit),
       stack: (ref) => t.invoke("gh_pr_stack", pr(ref), Schema.NullOr(S.PullStack)),
       repoStacks: (owner, repo) =>
         t.invoke("gh_repo_stacks", { owner, repo }, Schema.Array(S.PullStack)),

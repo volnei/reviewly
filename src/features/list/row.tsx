@@ -19,9 +19,10 @@ import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAuth } from "@/effect/services/Auth";
 import { usePrefs } from "@/effect/services/Prefs";
 import type { Ranked } from "@/effect/services/Triage";
-import { useReview } from "@/features/pr/review-state";
+import { pullReviewKey, useReview } from "@/features/pr/review-state";
 import { safeOpenUrl } from "@/lib/ui";
 import { cn } from "@/lib/utils";
 
@@ -122,7 +123,8 @@ export function Row({
   onSnoozeFor?: (when: SnoozeWhen) => void;
   onUnsnooze?: () => void;
 }) {
-  const review = useReview(item.number ? `${item.repo}#${item.number}` : "");
+  const auth = useAuth();
+  const review = useReview(item.number ? pullReviewKey(auth.loading ? "" : auth.host, item.repo, item.number) : "");
   const pending = review.drafts.length;
   const snoozedUntil = usePrefs((p) => p.snoozed[item.id]);
   const isSnoozed = !!snoozedUntil && Date.parse(snoozedUntil) > Date.now();

@@ -18,6 +18,7 @@ import { TabsPanel } from "@/components/ui/tabs";
 import { useEffectQuery } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { githubWebUrl } from "@/effect/services/Auth";
+import { Git } from "@/effect/services/Git";
 import { GitHub, type PrRef } from "@/effect/services/GitHub";
 import { age } from "@/features/list/row";
 import { linesText } from "@/lib/diff";
@@ -86,6 +87,9 @@ export interface ReadNavigation {
 
 export function ReadPane({
   view,
+  reviewKey,
+  localBranch = false,
+  localBaseSha,
   onShowFiles,
   pull,
   files,
@@ -145,6 +149,9 @@ export function ReadPane({
   onCurrentFile,
 }: {
   view: PrView;
+  reviewKey?: string;
+  localBranch?: boolean;
+  localBaseSha?: string;
   onShowFiles: () => void;
   pull: S.PullDetail;
   files: ReadonlyArray<S.PullFile>;
@@ -213,7 +220,7 @@ export function ReadPane({
   /** The local clone, for definitions and blame. */
   clone: string | null;
   onOpenFile: (file: string) => void;
-  onCommitPr: (number: number) => void;
+  onCommitPr?: (number: number) => void;
   briefingReach: BriefingReach | null;
   onOpenBriefing: () => void;
   onJumpFile: (path: string) => void;
@@ -222,7 +229,7 @@ export function ReadPane({
   onCurrentFile: (path: string | null) => void;
 }) {
   const positions = useRef(new Map<string, number>());
-  const scrollKey = `${prRef.owner}/${prRef.repo}#${pull.number}:${view}`;
+  const scrollKey = `${reviewKey ?? `${prRef.owner}/${prRef.repo}#${pull.number}`}:${view}`;
   useLayoutEffect(() => {
     const root = scrollRef.current;
     if (root) root.scrollTop = positions.current.get(scrollKey) ?? 0;
@@ -327,7 +334,8 @@ export function ReadPane({
   const ctx: FileCtx = {
     prRef,
     headSha: pull.head.sha,
-    baseSha: pull.base.sha,
+    baseSha: localBaseSha ?? pull.base.sha,
+    localBranch,
     clone,
     onCommitPr,
     split,
@@ -671,6 +679,7 @@ export function ReadPane({
               onJumpFile={onJumpFile}
               onFinish={onFinishReview}
             />
+            {!localBranch ? <>
             <h2 className="mt-9 mb-5 text-[15px] font-medium">About this change</h2>
             <EditableBody body={pull.body} canEdit={canEdit} onSave={onEditBody}>
               <Markdown>{pull.body}</Markdown>
@@ -684,6 +693,7 @@ export function ReadPane({
                 me={ops.me}
               />
             </div>
+            </> : null}
           </div>
           <div hidden={view !== "discussion"}>
             <div className="grid w-full gap-4">
@@ -896,10 +906,11 @@ export const fileAnchor = (path: string) => `f-${path.replace(/[^a-z0-9]+/gi, "-
 
 interface FileCtx {
   readonly prRef: PrRef;
+  readonly localBranch: boolean;
   readonly headSha: string;
   readonly baseSha: string;
   readonly clone: string | null;
-  readonly onCommitPr: (number: number) => void;
+  readonly onCommitPr?: (number: number) => void;
   readonly split: boolean;
   readonly wrap: boolean;
   readonly hideWhitespace: boolean;
@@ -954,10 +965,10 @@ function FileSection({
   const [wantFull, setWantFull] = useState(false);
   const [seed, setSeed] = useState<string | null>(null);
   const full = useEffectQuery(
-    ["file-content", ctx.prRef.owner, ctx.prRef.repo, ctx.headSha, f.filename],
-    Effect.flatMap(GitHub, (g) =>
-      g.fileContent(ctx.prRef.owner, ctx.prRef.repo, f.filename, ctx.headSha),
-    ),
+    ["file-content", ctx.localBranch ? ctx.clone : `${ctx.prRef.owner}/${ctx.prRef.repo}`, ctx.headSha, f.filename],
+    ctx.localBranch
+      ? Effect.flatMap(Git, (g) => g.branchReviewFile(ctx.clone ?? "", ctx.headSha, f.filename))
+      : Effect.flatMap(GitHub, (g) => g.fileContent(ctx.prRef.owner, ctx.prRef.repo, f.filename, ctx.headSha)),
     { enabled: wantFull, staleTime: Number.POSITIVE_INFINITY, retry: false },
   );
   const fullText = !wantFull ? undefined : full.isError ? null : full.data;
@@ -1038,7 +1049,7 @@ function FileSection({
             <Composer
               key={seed ?? "plain"}
               initial={seed ?? ""}
-              placeholder="Say it plainly. It goes up with your review."
+              placeholder={ctx.localBranch ? "Write an inline draft." : "Say it plainly. It goes up with your review."}
               submitLabel="Add to review"
               onSubmit={(b) => {
                 ctx.onDraft({ path: f.filename, side, line, startLine: c.startLine, body: b });
@@ -1074,6 +1085,7 @@ function FileSection({
           >
             <Copy className="size-3.5" strokeWidth={1.75} />
           </IconButton>
+          {!ctx.localBranch ? <>
           <IconButton
             size={6}
             label="Copy a permalink at this commit"
@@ -1084,6 +1096,7 @@ function FileSection({
           <IconButton size={6} label="Open on GitHub" onClick={() => safeOpenUrl(permalink)}>
             <ExternalLink className="size-3.5" strokeWidth={1.75} />
           </IconButton>
+          </> : null}
         </span>
         <span className="tnum text-[11px]">
           {f.additions ? <span className="text-add">+{f.additions}</span> : null}{" "}

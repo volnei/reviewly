@@ -410,6 +410,14 @@ export function LocalRepoScreen() {
             </p>
           </div>
           <div className="flex items-center gap-3 text-[12px] text-ink-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => void navigate({ to: "/local/$id/review", params: { id }, search: {} })}
+            >
+              Review a branch
+            </Button>
             {t.ahead ? <span>{t.ahead} to push</span> : null}
             {t.behind ? <span>{t.behind} behind upstream</span> : null}
             {!t.ahead && !t.behind && t.upstream ? (

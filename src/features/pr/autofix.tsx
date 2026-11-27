@@ -21,6 +21,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { hasBackend } from "@/effect/Tauri";
 import { run } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { Ai, providerName } from "@/effect/services/Ai";
@@ -31,6 +32,7 @@ import { checkState } from "@/features/pr/checks-model";
 import { APP_STORE } from "@/lib/edition";
 import { toLocalId } from "@/lib/local-id";
 
+import { ConflictResolution } from "./conflict-resolution";
 import { Markdown } from "./markdown";
 import type { Thread } from "./model";
 
@@ -85,14 +87,13 @@ export function autoFixPrompt(input: {
       .filter(Boolean)
       .join("\n"),
   );
-  const conflicts = pull.mergeable === false;
   return `You are Auto-fix inside Reviewly. Work on pull request ${ref.owner}/${ref.repo}#${ref.number}: ${pull.title}.
 
 Fix the actionable evidence below in the checked-out local branch. Inspect the repository before editing and preserve the pull request's intent.
 
 Rules:
 - Address every still-relevant unresolved review comment and every failing CI signal. If evidence is stale or incorrect, do not make a speculative change; explain why.
-- ${conflicts ? `The repository has been prepared by merging origin/${pull.base.ref}. Resolve every conflict, remove every conflict marker, and preserve both sides' intent.` : "There is no reported merge conflict; do not merge or rebase."}
+- Do not merge or rebase.
 - Run the narrowest relevant formatter, typecheck, tests, or build after editing. Fix failures caused by your changes.
 - Never commit, push, open or close a pull request, change remotes, or rewrite history. Leave all edits locally for the user to review.
 - Do not resolve GitHub threads or rerun CI yourself. Reviewly will do that only after the user inspects and pushes the changes.
@@ -106,9 +107,6 @@ ${reviewBodies.length ? reviewBodies.join("\n") : "None."}
 ## Failing CI
 ${failures.length ? failures.join("\n\n") : "None."}
 
-## Merge conflict
-${conflicts ? `GitHub reports conflicts with ${pull.base.ref}; the working tree may be mid-merge.` : "None reported."}
-
 When finished, summarize the files changed, what each fix addressed, and the verification commands with their results.`;
 }
 
@@ -120,6 +118,7 @@ export function AutoFixButton({
   reviews,
   checks,
   instructions,
+  onRefresh,
 }: {
   prRef: PrRef;
   pull: S.PullDetail;
@@ -128,6 +127,7 @@ export function AutoFixButton({
   reviews: ReadonlyArray<S.Review>;
   checks: S.CheckRuns | undefined;
   instructions: string;
+  onRefresh: () => Promise<unknown>;
 }) {
   const navigate = useNavigate();
   const provider = usePrefs((prefs) => prefs.ai.provider);
@@ -139,7 +139,7 @@ export function AutoFixButton({
   const hasConflicts = pull.mergeable === false;
   const feedback = unresolved.length + changeRequests.length;
   const signals = feedback + failed.length + (hasConflicts ? 1 : 0);
-  const available = !APP_STORE && provider !== "openai" && !!clone;
+  const available = !hasConflicts && !APP_STORE && provider !== "openai" && !!clone;
   const [open, setOpen] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
   const [result, setResult] = useState<{ summary: string; changed: number } | null>(null);
@@ -177,7 +177,6 @@ export function AutoFixButton({
     if (!clone || !available || !signals || running) return;
     setResult(null);
     setError(null);
-    let prepared = false;
     try {
       setPhase("Checking the local clone…");
       const evidence = await run(
@@ -194,15 +193,12 @@ export function AutoFixButton({
           );
         }),
       );
-      setPhase(
-        hasConflicts ? `Preparing the merge with ${pull.base.ref}…` : "Checking out the PR…",
-      );
+      setPhase("Checking out the PR…");
       await run(
         Effect.flatMap(Git, (git) =>
-          git.preparePrAutofix(clone, prRef.number, pull.base.ref, hasConflicts),
+          git.preparePrAutofix(clone, prRef.number),
         ),
       );
-      prepared = true;
       setPhase(`${providerName(provider)} is fixing the PR…`);
       const summary = await run(
         Effect.flatMap(Ai, (ai) =>
@@ -241,12 +237,6 @@ export function AutoFixButton({
           : "Auto-fix found no safe change",
       );
     } catch (cause) {
-      if (prepared && hasConflicts)
-        await run(
-          Effect.flatMap(Git, (git) => git.abortMerge(clone)).pipe(
-            Effect.orElseSucceed(() => undefined),
-          ),
-        );
       const message = cause instanceof Error ? cause.message : String(cause);
       setError(message);
       toast.fail("Auto-fix stopped", cause);
@@ -254,6 +244,32 @@ export function AutoFixButton({
       setPhase(null);
     }
   };
+
+  if (hasConflicts && clone && hasBackend()) {
+    return (
+      <>
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          className="pr-header-action pr-autofix"
+          onClick={() => setOpen(true)}
+        >
+          <GitMerge className="size-3.5" aria-hidden />
+          Resolve conflicts
+        </Button>
+        <ConflictResolution
+          key={`${prRef.owner}/${prRef.repo}#${prRef.number}`}
+          prRef={prRef}
+          pull={pull}
+          clone={clone}
+          open={open}
+          onOpenChange={setOpen}
+          onPushed={onRefresh}
+        />
+      </>
+    );
+  }
 
   return (
     <>
@@ -287,7 +303,7 @@ export function AutoFixButton({
                   Auto-fix this pull request
                 </DialogTitle>
                 <DialogDescription className="mt-1 text-[12.5px] text-ink-3">
-                  One local pass across feedback, failing CI, and merge conflicts.
+                  Review feedback and failing CI in one local pass.
                 </DialogDescription>
               </div>
             </div>

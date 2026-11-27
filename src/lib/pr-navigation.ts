@@ -7,6 +7,7 @@ export const PR_ORIGINS = {
   "fast-lane": { to: "/fast-lane", label: "Fast lane" },
   team: { to: "/team", label: "Review queue" },
   "merge-lab": { to: "/merge-lab", label: "Merge Lab" },
+  local: { to: "/local", label: "Local" },
   history: { to: "/history", label: "History" },
 } as const;
 

@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect";
 
 import { persistedStore, useStore } from "@/effect/store";
+import { storageKey } from "@/lib/demo";
 import { APP_STORE } from "@/lib/edition";
 
 /**
@@ -58,14 +59,15 @@ export const Prefs = Schema.Struct({
   ai: Schema.Struct({
     provider: Schema.Literals(["claude", "codex", "cursor", "agy", "gemini", "openai"]),
     model: Schema.String,
-    apiKey: Schema.String,
+    keyNeedsRotation: Schema.Boolean,
     baseUrl: Schema.String,
     /** 0 = the backend's own default (3 minutes, 7 with a local clone). */
     timeoutSecs: Schema.Number,
     /** Prepended to every prompt: the team's review standards, once. */
     instructions: Schema.String,
-    /** Summarise the top of the Inbox in the background, so a peek is already read. */
-    preread: Schema.Boolean,
+    /** Identifies the provider or endpoint the reviewer allowed to read ahead. */
+    prereadConsent: Schema.String,
+    prereadNeedsConsent: Schema.Boolean,
     /** Start the guided tour the moment a PR opens. */
     autoTour: Schema.Boolean,
     /** Where a stop's suggested comment goes first: into your review, or straight to GitHub. */
@@ -77,6 +79,7 @@ export const Prefs = Schema.Struct({
   autoReadyOnReview: Schema.Boolean,
   /** One more step before a review goes up. */
   confirmBeforeSubmit: Schema.Boolean,
+  actionsReruns: Schema.Boolean,
   /** The Dock icon, on macOS. */
   appIcon: Schema.Literals(["white", "black"]),
   /** The screen the window opens on. */
@@ -134,17 +137,19 @@ const defaultPrefs: Prefs = {
   ai: {
     provider: APP_STORE ? "openai" : "claude",
     model: "",
-    apiKey: "",
+    keyNeedsRotation: false,
     baseUrl: "",
     timeoutSecs: 0,
     instructions: "",
-    preread: true,
+    prereadConsent: "",
+    prereadNeedsConsent: false,
     autoTour: false,
     suggestionAction: "draft",
   },
   reviewSkills: [],
   autoReadyOnReview: false,
   confirmBeforeSubmit: false,
+  actionsReruns: false,
   appIcon: "white",
   landing: "inbox",
   editorTarget: "",
@@ -163,7 +168,7 @@ const isRecord = (x: unknown): x is Record<string, unknown> =>
   typeof x === "object" && x !== null && !Array.isArray(x);
 
 /** Decode key by key: one stale field falls back to its default, the rest survives; nested records gain new keys from the defaults. */
-function decode(raw: unknown): Prefs {
+export function decodePrefs(raw: unknown): Prefs {
   if (!isRecord(raw)) return defaultPrefs;
   const out: Record<string, unknown> = { ...defaultPrefs };
   for (const k of Object.keys(defaultPrefs) as Array<keyof Prefs>) {
@@ -171,6 +176,14 @@ function decode(raw: unknown): Prefs {
     const stored = raw[k];
     const fallback = defaultPrefs[k];
     const candidate = isRecord(fallback) && isRecord(stored) ? { ...fallback, ...stored } : stored;
+    if (
+      k === "ai" &&
+      isRecord(candidate) &&
+      isRecord(stored) &&
+      stored.preread === true &&
+      !("prereadConsent" in stored)
+    )
+      candidate.prereadNeedsConsent = true;
     try {
       out[k] = Schema.decodeUnknownSync(Prefs.fields[k])(candidate);
     } catch {
@@ -187,7 +200,52 @@ function decode(raw: unknown): Prefs {
   return out as Prefs;
 }
 
-export const prefsStore = persistedStore<Prefs>(KEY, defaultPrefs, decode);
+function readStoredPrefs(): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(storageKey(KEY)) ?? "null");
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function legacyAiKey(): string | null {
+  const ai = readStoredPrefs()?.ai;
+  return isRecord(ai) && typeof ai.apiKey === "string" && ai.apiKey.trim() ? ai.apiKey : null;
+}
+
+function serializePrefs(value: Prefs): string {
+  const ai: Prefs["ai"] & { apiKey?: string } = { ...value.ai };
+  delete ai.apiKey;
+  // Preserve the original only while its migration is outstanding, even if a
+  // different setting is saved before the OS credential store is available.
+  const pending = legacyAiKey();
+  if (pending) ai.apiKey = pending;
+  return JSON.stringify({ ...value, ai });
+}
+
+export const prefsStore = persistedStore<Prefs>(KEY, defaultPrefs, decodePrefs, serializePrefs);
+
+/** Acknowledge a successful keychain operation before dropping the original. */
+export function finishLegacyAiKeyMigration(expected: string): void {
+  const raw = readStoredPrefs();
+  if (!raw || !isRecord(raw.ai) || raw.ai.apiKey !== expected) return;
+  const ai: Record<string, unknown> = { ...raw.ai, keyNeedsRotation: true };
+  delete ai.apiKey;
+  const migrated = { ...raw, ai };
+  localStorage.setItem(storageKey(KEY), JSON.stringify(migrated));
+  prefsStore.set(decodePrefs(migrated));
+}
+
+export function readAheadDestination(ai: Prefs["ai"]): string {
+  if (ai.provider !== "openai") return ai.provider;
+  const base = ai.baseUrl.trim().replace(/\/+$/, "");
+  return base ? `openai:${base}` : "";
+}
+
+export function readAheadEnabled(ai: Prefs["ai"]): boolean {
+  return !!ai.prereadConsent && ai.prereadConsent === readAheadDestination(ai);
+}
 
 export function usePrefs(): Prefs;
 export function usePrefs<T>(select: (p: Prefs) => T): T;
