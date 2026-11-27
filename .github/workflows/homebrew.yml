@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   bump-cask:
-    if: ${{ !github.event.release.prerelease }}
+    if: ${{ github.repository == 'volnei/reviewly' && !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -32,7 +32,7 @@ jobs:
             echo "HOMEBREW_TAP_DEPLOY_KEY not set — skipping cask bump."
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: env.HAS_KEY == 'true'
         with:
           repository: volnei/homebrew-tap
@@ -50,8 +50,11 @@ jobs:
             -e "s/^  version \".*\"/  version \"$VER\"/" \
             -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
             Casks/reviewly.rb
-          grep -q "version \"$VER\"" Casks/reviewly.rb && grep -q "sha256 \"$sha\"" Casks/reviewly.rb \
-            || { echo "::error::cask was not updated"; cat Casks/reviewly.rb; exit 1; }
+          if ! grep -Fq "version \"$VER\"" Casks/reviewly.rb || ! grep -Fq "sha256 \"$sha\"" Casks/reviewly.rb; then
+            echo "::error::cask was not updated"
+            cat Casks/reviewly.rb
+            exit 1
+          fi
           echo "reviewly $VER  sha256 $sha"
 
       - name: Commit & push
