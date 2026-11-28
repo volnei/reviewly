@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { CloudOff, Download, LoaderCircle, Maximize, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { CloudOff, Download, LoaderCircle, Maximize, PanelLeft } from "lucide-react";
 import { useEffect, type MouseEvent } from "react";
 
 import { useOnline } from "@/app/online";
@@ -91,11 +91,7 @@ export function TitleBar({
           onClick={onToggleMainNavigation}
           className="mr-1 shrink-0"
         >
-          {mainNavigationHidden ? (
-            <PanelLeftOpen className="size-4" aria-hidden="true" />
-          ) : (
-            <PanelLeftClose className="size-4" aria-hidden="true" />
-          )}
+          <PanelLeft className="size-4" aria-hidden="true" />
         </IconButton>
       ) : null}
       {teamsPlan ? (
