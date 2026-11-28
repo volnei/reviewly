@@ -87,7 +87,6 @@ export interface ReadNavigation {
 
 export function ReadPane({
   header,
-  largestFile,
   view,
   reviewKey,
   localBranch = false,
@@ -151,7 +150,6 @@ export function ReadPane({
   onCurrentFile,
 }: {
   header: ReactNode;
-  largestFile?: string;
   view: PrView;
   reviewKey?: string;
   localBranch?: boolean;
@@ -253,18 +251,16 @@ export function ReadPane({
   );
   const [folds, setFolds] = useState(() => ({
     key: comparisonKey,
-    initiallyCollapsed: largestFile,
     overrides: new Map<string, boolean>(),
   }));
-  if (folds.key !== comparisonKey || (folds.initiallyCollapsed === undefined && largestFile !== undefined)) {
-    setFolds({ key: comparisonKey, initiallyCollapsed: largestFile, overrides: new Map() });
+  if (folds.key !== comparisonKey) {
+    setFolds({ key: comparisonKey, overrides: new Map() });
   }
   const measuredSizes = useRef(new Map<number, number>());
   const isFileOpen = useCallback(
     (index: number) => {
       const file = files[index];
-      return folds.overrides.get(file.filename) ??
-        (file.filename !== folds.initiallyCollapsed && !reasons[index] && !shouldFoldLargeDiff(file));
+      return folds.overrides.get(file.filename) ?? (!reasons[index] && !shouldFoldLargeDiff(file));
     },
     [files, folds, reasons],
   );

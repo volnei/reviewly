@@ -31,8 +31,10 @@ const patchLineCount = (file: S.PullFile) => {
   return lines;
 };
 
+const COLLAPSE_ABOVE_CHANGED_LINES = 200;
+
 export function shouldFoldLargeDiff(file: S.PullFile): boolean {
-  return patchLineCount(file) > LARGE_DIFF_LINES;
+  return file.changes > COLLAPSE_ABOVE_CHANGED_LINES || patchLineCount(file) > LARGE_DIFF_LINES;
 }
 
 /** A cheap first measurement; TanStack Virtual replaces it with the real height once mounted. */

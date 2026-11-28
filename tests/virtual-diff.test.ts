@@ -51,3 +51,8 @@ describe("virtual diff model", () => {
     expect(shouldFoldLargeDiff(changed)).toBe(false);
   });
 });
+
+test("defaults to collapsed above 200 changed lines", () => {
+  expect(shouldFoldLargeDiff({ ...changed, changes: 200 })).toBe(false);
+  expect(shouldFoldLargeDiff({ ...changed, changes: 201 })).toBe(true);
+});
