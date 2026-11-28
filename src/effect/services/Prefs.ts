@@ -87,6 +87,7 @@ export const Prefs = Schema.Struct({
   /** The editor you opened last; the one the menu offers first. */
   editorTarget: Schema.String,
   localRepos: Schema.Array(Schema.String),
+  mainNavigationHidden: Schema.Boolean,
   /** How you merge, remembered: pre-selected for Merge and auto-merge. */
   mergeMethod: Schema.Literals(["merge", "squash", "rebase"]),
   appearance: Schema.Literals([
@@ -154,6 +155,7 @@ const defaultPrefs: Prefs = {
   landing: "inbox",
   editorTarget: "",
   localRepos: [],
+  mainNavigationHidden: false,
   mergeMethod: "squash",
   appearance: "dark",
   diffAppearance: { mode: "default", added: "#4ade80", removed: "#fb7185" },

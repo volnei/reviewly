@@ -114,6 +114,7 @@ function MainShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   useDocumentTitle(pathname);
   const firstRun = pathname === "/first-run";
+  const mainNavigationHidden = usePrefs((prefs) => prefs.mainNavigationHidden);
   const over = useOverlays();
   return (
     <TooltipProvider delay={300}>
@@ -122,9 +123,19 @@ function MainShell() {
           <a className="skip-link" href="#stage">
             Skip to content
           </a>
-          <TitleBar />
+          <TitleBar
+            mainNavigationHidden={mainNavigationHidden}
+            onToggleMainNavigation={
+              firstRun
+                ? undefined
+                : () => prefsStore.update((prefs) => ({
+                    ...prefs,
+                    mainNavigationHidden: !prefs.mainNavigationHidden,
+                  }))
+            }
+          />
           <div className="app-workspace flex min-h-0 flex-1">
-            {firstRun ? null : <Rail />}
+            {!firstRun && !mainNavigationHidden ? <Rail /> : null}
             <main
               id="stage"
               className="app-stage relative min-w-0 flex-1 overflow-hidden"

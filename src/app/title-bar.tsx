@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { CloudOff, Download, LoaderCircle } from "lucide-react";
+import { CloudOff, Download, LoaderCircle, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { MouseEvent } from "react";
 
 import { useOnline } from "@/app/online";
@@ -7,6 +7,7 @@ import { useTeamsPlan } from "@/app/teams-billing";
 import { useTitleSlotValue } from "@/app/title-slot";
 import { downloadAvailableUpdate, useUpdaterState } from "@/app/updater";
 import { WorkspacePicker } from "@/app/workspace-picker";
+import { IconButton } from "@/components/icon-button";
 import { isNative } from "@/effect/Tauri";
 import { useAiActivity } from "@/features/pr/ai";
 import { cn } from "@/lib/utils";
@@ -20,7 +21,13 @@ import { cn } from "@/lib/utils";
 const INTERACTIVE =
   "button, a, input, textarea, select, [role='button'], [role='radio'], [role='group'], kbd";
 
-export function TitleBar() {
+export function TitleBar({
+  mainNavigationHidden,
+  onToggleMainNavigation,
+}: {
+  mainNavigationHidden: boolean;
+  onToggleMainNavigation?: () => void;
+}) {
   const { node } = useTitleSlotValue();
   const online = useOnline();
   const navigate = useNavigate();
@@ -47,6 +54,19 @@ export function TitleBar() {
         mac ? "pl-[84px]" : "pl-3",
       )}
     >
+      {onToggleMainNavigation ? (
+        <IconButton
+          label={mainNavigationHidden ? "Show main navigation" : "Hide main navigation"}
+          onClick={onToggleMainNavigation}
+          className="mr-1 shrink-0"
+        >
+          {mainNavigationHidden ? (
+            <PanelLeftOpen className="size-4" aria-hidden="true" />
+          ) : (
+            <PanelLeftClose className="size-4" aria-hidden="true" />
+          )}
+        </IconButton>
+      ) : null}
       {teamsPlan ? (
         <span
           className="titlebar-plan mr-1 text-[11px] text-ink-3"
