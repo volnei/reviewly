@@ -284,6 +284,11 @@ export function ReadPane({
     enabled: view === "files" || view === "guided",
   });
   const virtualItems = virtualizer.getVirtualItems();
+  const fileView = view === "files" || view === "guided";
+  const top = virtualizer.scrollOffset ?? 0;
+  const currentItem = virtualItems.find((item) => item.end > top);
+  const currentFile = files[currentItem?.index ?? (top <= listOffset ? 0 : files.length - 1)];
+  const currentPath = currentFile?.filename ?? null;
   const measuredSizes = useRef(new Map<number, number>());
   for (const item of virtualItems) measuredSizes.current.set(item.index, item.size);
   let geometryStart = listOffset;
@@ -463,11 +468,8 @@ export function ReadPane({
   }, [navigationRef, positionOf, reveal, stepVirtualHunk]);
 
   useEffect(() => {
-    if (view !== "files" && view !== "guided") return;
-    const offset = (virtualizer.scrollOffset ?? 0) + 44;
-    const currentItem = virtualItems.find((item) => item.end > offset);
-    onCurrentFile(currentItem ? (files[currentItem.index]?.filename ?? null) : null);
-  }, [files, onCurrentFile, view, virtualItems, virtualizer.scrollOffset]);
+    if (fileView) onCurrentFile(currentPath);
+  }, [currentPath, fileView, onCurrentFile]);
 
   const jumpToSide = (path: string, side: "L" | "R", line: number) => {
     onShowFiles();
@@ -538,6 +540,17 @@ export function ReadPane({
           blocks={mapBlocks}
           positionOf={positionOf}
         />
+      ) : null}
+      {fileView && currentPath ? (
+        <header
+          aria-label="Current file"
+          className="flex h-9 shrink-0 items-center gap-3 border-b border-hair bg-desk px-4"
+        >
+          <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={currentPath}>
+            {currentPath}
+          </span>
+          <ViewedToggle viewed={viewed.has(currentPath)} onToggle={() => onMarkRead(currentPath)} />
+        </header>
       ) : null}
       <div
         ref={scrollRef}
@@ -1108,16 +1121,7 @@ function FileSection({
           {f.additions ? <span className="text-add">+{f.additions}</span> : null}{" "}
           {f.deletions ? <span className="text-del">−{f.deletions}</span> : null}
         </span>
-        <button
-          type="button"
-          aria-label={read ? "Viewed: mark as not viewed" : "Mark file as viewed"}
-          aria-pressed={read}
-          onClick={() => ctx.onMarkRead(f.filename)}
-          className="file-viewed-toggle"
-        >
-          <Check className="size-3.5" strokeWidth={2} />
-          {read ? "Viewed" : "Mark viewed"}
-        </button>
+        <ViewedToggle viewed={read} onToggle={() => ctx.onMarkRead(f.filename)} />
       </header>
       {open ? (
         <Diff
@@ -1180,6 +1184,21 @@ function FileSection({
         </button>
       )}
     </section>
+  );
+}
+
+function ViewedToggle({ viewed, onToggle }: { viewed: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={viewed ? "Viewed: mark as not viewed" : "Mark file as viewed"}
+      aria-pressed={viewed}
+      onClick={onToggle}
+      className="file-viewed-toggle shrink-0"
+    >
+      <Check className="size-3.5" strokeWidth={2} />
+      {viewed ? "Viewed" : "Mark viewed"}
+    </button>
   );
 }
 
