@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
-import { CloudOff, Download, LoaderCircle, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import type { MouseEvent } from "react";
+import { CloudOff, Download, LoaderCircle, Maximize, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { useEffect, type MouseEvent } from "react";
 
 import { useOnline } from "@/app/online";
 import { useTeamsPlan } from "@/app/teams-billing";
@@ -21,6 +21,22 @@ import { cn } from "@/lib/utils";
 const INTERACTIVE =
   "button, a, input, textarea, select, [role='button'], [role='radio'], [role='group'], kbd";
 
+let fullscreenTogglePending = false;
+
+async function toggleFullscreen() {
+  if (fullscreenTogglePending) return;
+  fullscreenTogglePending = true;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const appWindow = getCurrentWindow();
+    await appWindow.setFullscreen(!(await appWindow.isFullscreen()));
+  } catch (error) {
+    console.error("Could not toggle Reviewly fullscreen", error);
+  } finally {
+    fullscreenTogglePending = false;
+  }
+}
+
 export function TitleBar({
   mainNavigationHidden,
   onToggleMainNavigation,
@@ -38,8 +54,23 @@ export function TitleBar({
     [...activities].reverse().find((activity) => activity.returnTo) ?? activities.at(-1);
   const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
+  const native = isNative();
+
+  useEffect(() => {
+    if (!native) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "F11" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat) void toggleFullscreen();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [native]);
+
   const onMouseDown = (e: MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || !isNative()) return;
+    if (e.button !== 0 || !native) return;
     if ((e.target as HTMLElement).closest(INTERACTIVE)) return;
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
       e.detail === 2 ? getCurrentWindow().toggleMaximize() : getCurrentWindow().startDragging(),
@@ -151,6 +182,15 @@ export function TitleBar({
           <CloudOff className="size-3.5" strokeWidth={1.75} aria-hidden />
           Offline
         </span>
+      ) : null}
+      {native ? (
+        <IconButton
+          label="Toggle fullscreen (F11)"
+          onClick={() => void toggleFullscreen()}
+          className="mr-3 shrink-0"
+        >
+          <Maximize className="size-4" aria-hidden="true" />
+        </IconButton>
       ) : null}
     </header>
   );
