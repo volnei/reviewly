@@ -69,70 +69,77 @@ export function BranchReviewScreen() {
     };
   }, [compare.data, selectedHead, selectedBase]);
   const key = branchReviewKey(path, selectedHead, selectedBase);
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-page">
-      <form
-        aria-label="Branch comparison"
-        className="flex shrink-0 flex-wrap items-end gap-3 border-b border-hair px-8 py-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!valid(head) || !valid(base) || head === base) return;
-          if (head === selectedHead && base === selectedBase) void compare.refetch();
-          else void navigate({ to: "/local/$id/review", params: { id }, search: { head, base } });
+  const comparisonForm = (
+    <form
+      aria-label="Branch comparison"
+      className="flex flex-wrap items-end gap-3 border-b border-hair px-8 py-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!valid(head) || !valid(base) || head === base) return;
+        if (head === selectedHead && base === selectedBase) void compare.refetch();
+        else void navigate({ to: "/local/$id/review", params: { id }, search: { head, base } });
+      }}
+    >
+      {!comparing ? <Button type="button" variant="ghost" onClick={back}>Back to repository</Button> : null}
+      <label className="grid gap-1 text-[12px] text-ink-2">
+        Branch
+        <select value={head} onChange={(e) => setHead(e.target.value)} className="max-w-72 rounded-md border border-edge bg-sink px-2 py-1.5 text-ink">
+          <option value="" disabled>Choose a branch</option>
+          {refs.data?.refs.map((r) => <option key={r} value={r}>{r.replace(/^refs\/(heads|remotes)\//, "")}</option>)}
+        </select>
+      </label>
+      <div className="grid gap-1 text-[12px] text-ink-2">
+        <span>Base</span>
+        <SearchableBranchPicker
+          branches={refs.data?.refs ?? []}
+          value={base}
+          onChange={setBase}
+          label="Base branch"
+          heading="Choose a base branch"
+          searchLabel="Search base branches"
+          displayBranch={(ref) => ref.replace(/^refs\/(heads|remotes)\//, "")}
+          buttonText={base ? undefined : "Choose a base"}
+          className="min-w-36 max-w-72 border-edge bg-sink"
+        />
+      </div>
+      <Button type="submit" size="sm" disabled={!valid(head) || !valid(base) || head === base || compare.isFetching}>
+        {compare.isFetching ? "Comparing…" : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
+      </Button>
+    </form>
+  );
+
+  if (comparing && !refs.isError) {
+    return (
+      <ReviewWorkspace
+        key={key}
+        prRef={ref}
+        branch={{
+          key,
+          path,
+          head: selectedHead,
+          base: selectedBase,
+          remotes: refs.data?.remotes ?? [],
+          pull,
+          files: compare.data?.files ?? [],
+          mergeBase: compare.data?.mergeBase ?? "",
+          error: compare.error,
+          refresh: compare.refetch,
+          back,
+          comparisonForm,
         }}
-      >
-        {!comparing ? <Button type="button" variant="ghost" onClick={back}>Back to repository</Button> : null}
-        <label className="grid gap-1 text-[12px] text-ink-2">
-          Branch
-          <select value={head} onChange={(e) => setHead(e.target.value)} className="max-w-72 rounded-md border border-edge bg-sink px-2 py-1.5 text-ink">
-            <option value="" disabled>Choose a branch</option>
-            {refs.data?.refs.map((r) => <option key={r} value={r}>{r.replace(/^refs\/(heads|remotes)\//, "")}</option>)}
-          </select>
-        </label>
-        <div className="grid gap-1 text-[12px] text-ink-2">
-          <span>Base</span>
-          <SearchableBranchPicker
-            branches={refs.data?.refs ?? []}
-            value={base}
-            onChange={setBase}
-            label="Base branch"
-            heading="Choose a base branch"
-            searchLabel="Search base branches"
-            displayBranch={(ref) => ref.replace(/^refs\/(heads|remotes)\//, "")}
-            buttonText={base ? undefined : "Choose a base"}
-            className="min-w-36 max-w-72 border-edge bg-sink"
-          />
-        </div>
-        <Button type="submit" size="sm" disabled={!valid(head) || !valid(base) || head === base || compare.isFetching}>
-          {compare.isFetching ? "Comparing…" : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
-        </Button>
-      </form>
+      />
+    );
+  }
+
+  return (
+    <div className="h-full min-h-0 overflow-y-auto bg-page">
+      {comparisonForm}
       {refs.isError ? (
         <p role="alert" className="px-8 py-4 text-[13px] text-del">{String(refs.error)}</p>
-      ) : !comparing ? (
+      ) : (
         <p className="px-8 py-4 text-[13px] text-ink-3">
           {refs.isPending ? "Reading branches…" : "Choose two different branches to review their committed changes."}
         </p>
-      ) : (
-        <div className="min-h-0 flex-1">
-          <ReviewWorkspace
-            key={key}
-            prRef={ref}
-            branch={{
-              key,
-              path,
-              head: selectedHead,
-              base: selectedBase,
-              remotes: refs.data?.remotes ?? [],
-              pull,
-              files: compare.data?.files ?? [],
-              mergeBase: compare.data?.mergeBase ?? "",
-              error: compare.error,
-              refresh: compare.refetch,
-              back,
-            }}
-          />
-        </div>
       )}
     </div>
   );

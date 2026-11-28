@@ -86,6 +86,7 @@ export interface ReadNavigation {
 }
 
 export function ReadPane({
+  header,
   view,
   reviewKey,
   localBranch = false,
@@ -148,6 +149,7 @@ export function ReadPane({
   navigationRef,
   onCurrentFile,
 }: {
+  header: ReactNode;
   view: PrView;
   reviewKey?: string;
   localBranch?: boolean;
@@ -235,6 +237,7 @@ export function ReadPane({
     if (root) root.scrollTop = positions.current.get(scrollKey) ?? 0;
   }, [scrollKey, scrollRef]);
   const steps = useMemo(() => guided.plan?.steps ?? [], [guided.plan]);
+  const headerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [listOffset, setListOffset] = useState(0);
   const fileIndex = useMemo(
@@ -303,6 +306,7 @@ export function ReadPane({
     };
     measure();
     const observer = new ResizeObserver(measure);
+    if (headerRef.current) observer.observe(headerRef.current);
     if (list.parentElement) observer.observe(list.parentElement);
     return () => observer.disconnect();
   }, [scrollRef, view, files.length]);
@@ -540,9 +544,11 @@ export function ReadPane({
         onScroll={(e) => positions.current.set(scrollKey, e.currentTarget.scrollTop)}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-page scrollbar-thin"
       >
+        <div ref={headerRef}>{header}</div>
         <div
           className={cn(
             "mx-auto px-8 pt-6 pb-24",
+            (view === "files" || view === "guided") && "min-h-full",
             view === "files" || view === "guided" || view === "discussion" || view === "commits"
               ? "max-w-none"
               : view === "overview"

@@ -12,7 +12,7 @@ import {
   PanelLeftClose,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useRegisterCommands } from "@/app/commands";
 import { useKeyScope } from "@/app/keys";
@@ -117,6 +117,7 @@ interface LocalComparison {
   error: unknown;
   refresh: () => Promise<unknown>;
   back: () => Promise<void>;
+  comparisonForm: ReactNode;
 }
 
 export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
@@ -1407,8 +1408,9 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const loadError = branch ? branch.error : pr.error;
   if (loadError) {
     return (
-      <div className="flex h-full items-center justify-center bg-page">
-        <div className="max-w-md text-center">
+      <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-page">
+        {branch?.comparisonForm}
+        <div className="m-auto max-w-md p-4 text-center">
           <p className="text-[13px] text-ink">{branch ? "Couldn’t compare these branches." : `GitHub didn’t answer for #${ref.number}.`}</p>
           <p className="mt-1 text-[12.5px] text-ink-3">{String(loadError instanceof Error ? loadError.message : loadError)}</p>
           <Button
@@ -1431,21 +1433,10 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const createdAt = pull?.created_at ?? ranked?.createdAt;
   const updatedAt = pull?.updated_at ?? ranked?.updatedAt;
 
-  return (
-    <Tabs
-      value={view}
-      onValueChange={(value) => {
-        const next = value as PrView;
-        if (next === "guided") {
-          openAiReview();
-          return;
-        }
-        if (next === "files" && order === "guided") setOrder("path");
-        setView(next);
-      }}
-      className="pr-v2 screen-enter flex h-full flex-col gap-0 bg-page"
-    >
-      <header className="shrink-0 border-b border-hair px-8 pt-5 pb-3">
+  const reviewHeader = (
+    <>
+      {branch?.comparisonForm}
+      <header className="pr-review-header border-b border-hair px-8 pt-5 pb-3">
         {pull ? (
           <EditableTitle title={pull.title} canEdit={canEdit} onSave={saveTitle} />
         ) : (
@@ -1764,6 +1755,23 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           </CollapsiblePanel>
         </Collapsible>
       </header>
+    </>
+  );
+
+  return (
+    <Tabs
+      value={view}
+      onValueChange={(value) => {
+        const next = value as PrView;
+        if (next === "guided") {
+          openAiReview();
+          return;
+        }
+        if (next === "files" && order === "guided") setOrder("path");
+        setView(next);
+      }}
+      className="pr-v2 screen-enter flex h-full min-h-0 flex-col gap-0 bg-page"
+    >
       <TabsList
         variant="underline"
         className="pr-tabs w-full shrink-0 justify-start"
@@ -1806,7 +1814,10 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </div>
       ) : null}
       {!pull ? (
-        <Loading />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {reviewHeader}
+          <Loading />
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1">
           {(view === "files" || view === "guided") && !filesHidden ? (
@@ -1838,6 +1849,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             />
           ) : null}
           <ReadPane
+            header={reviewHeader}
             view={view}
             reviewKey={prKey}
             localBranch={!!branch}

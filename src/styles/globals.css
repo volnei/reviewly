@@ -1928,10 +1928,10 @@ mark.dm {
 }
 
 /* Pull requests: one task per tab, details available on demand. */
-.pr-v2 > header {
+.pr-v2 .pr-review-header {
   padding: 20px 28px 14px;
 }
-.pr-v2 > header h1 {
+.pr-v2 .pr-review-header h1 {
   font-size: 20px;
   line-height: 1.4;
   font-weight: 500;
@@ -2117,7 +2117,7 @@ mark.dm {
   opacity: 0.3;
 }
 @media (max-width: 800px) {
-  .pr-v2 > header {
+  .pr-v2 .pr-review-header {
     padding: 16px 20px 10px;
   }
   .pr-tabs {
