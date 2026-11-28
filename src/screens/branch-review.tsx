@@ -8,6 +8,7 @@ import type { PullDetail } from "@/effect/schema";
 import { useAuth } from "@/effect/services/Auth";
 import { Git } from "@/effect/services/Git";
 import { splitRepo, type PrRef } from "@/effect/services/GitHub";
+import { SearchableBranchPicker } from "@/features/local/searchable-branch-picker";
 import { branchName, branchReviewKey, githubRemoteSlug } from "@/features/pr/branch-review";
 import { fromLocalId } from "@/lib/local-id";
 
@@ -88,13 +89,20 @@ export function BranchReviewScreen() {
             {refs.data?.refs.map((r) => <option key={r} value={r}>{r.replace(/^refs\/(heads|remotes)\//, "")}</option>)}
           </select>
         </label>
-        <label className="grid gap-1 text-[12px] text-ink-2">
-          Base
-          <select value={base} onChange={(e) => setBase(e.target.value)} className="max-w-72 rounded-md border border-edge bg-sink px-2 py-1.5 text-ink">
-            <option value="" disabled>Choose a base</option>
-            {refs.data?.refs.map((r) => <option key={r} value={r}>{r.replace(/^refs\/(heads|remotes)\//, "")}</option>)}
-          </select>
-        </label>
+        <div className="grid gap-1 text-[12px] text-ink-2">
+          <span>Base</span>
+          <SearchableBranchPicker
+            branches={refs.data?.refs ?? []}
+            value={base}
+            onChange={setBase}
+            label="Base branch"
+            heading="Choose a base branch"
+            searchLabel="Search base branches"
+            displayBranch={(ref) => ref.replace(/^refs\/(heads|remotes)\//, "")}
+            buttonText={base ? undefined : "Choose a base"}
+            className="min-w-36 max-w-72 border-edge bg-sink"
+          />
+        </div>
         <Button type="submit" size="sm" disabled={!valid(head) || !valid(base) || head === base || compare.isFetching}>
           {compare.isFetching ? "Comparing…" : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
         </Button>

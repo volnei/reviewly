@@ -2,16 +2,12 @@ import { useNavigate } from "@tanstack/react-router";
 import { Effect } from "effect";
 import {
   ArrowDownToLine,
-  Check,
   ChevronRight,
-  ChevronsUpDown,
   Code,
   ExternalLink,
   FolderOpen,
   FolderPlus,
-  GitBranch,
   LoaderCircle,
-  Search,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -28,7 +24,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { type AppServices, run, useEffectQuery } from "@/effect/runtime";
 import { githubWebUrl } from "@/effect/services/Auth";
@@ -37,6 +32,7 @@ import { GitHub } from "@/effect/services/GitHub";
 import { prefsStore, usePrefs } from "@/effect/services/Prefs";
 import { isNative } from "@/effect/Tauri";
 import { ListHead, Nothing } from "@/features/list/list";
+import { SearchableBranchPicker } from "@/features/local/searchable-branch-picker";
 import { toLocalId } from "@/lib/local-id";
 import { safeOpenUrl } from "@/lib/ui";
 import { cn } from "@/lib/utils";
@@ -299,11 +295,6 @@ function RepoGitControls({
   onChanged: () => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState<"branch" | "pull" | null>(null);
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const [branchQuery, setBranchQuery] = useState("");
-  const visibleBranches = branches.filter((branch) =>
-    branch.toLocaleLowerCase().includes(branchQuery.trim().toLocaleLowerCase()),
-  );
   const act = async (
     kind: "branch" | "pull",
     effect: Effect.Effect<void, unknown, AppServices>,
@@ -322,77 +313,15 @@ function RepoGitControls({
 
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <Popover
-        open={branchMenuOpen}
-        onOpenChange={(open) => {
-          setBranchMenuOpen(open);
-          if (!open) setBranchQuery("");
-        }}
-      >
-        <PopoverTrigger
-          disabled={disabled || busy !== null || branches.length === 0}
-          aria-label={`Branch for ${path.split("/").pop() ?? path}`}
-          title={current || undefined}
-          className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-transparent px-2 text-[12.5px] text-ink-2 outline-none transition-colors hover:border-edge hover:bg-raise focus-visible:border-edge focus-visible:bg-raise disabled:pointer-events-none disabled:opacity-60"
-        >
-          <GitBranch className="size-3.5 shrink-0 text-ink-3" strokeWidth={1.75} />
-          <span className="min-w-0 flex-1 truncate text-left">
-            {busy === "branch" ? "Switching…" : current || "No branch"}
-          </span>
-          <ChevronsUpDown className="size-3 shrink-0 text-ink-3" strokeWidth={1.75} />
-        </PopoverTrigger>
-        <PopoverPopup
-          align="start"
-          className="w-[360px] max-w-[calc(100vw-24px)] [--viewport-inline-padding:--spacing(3)]"
-        >
-          <div className="mb-2 px-0.5 text-[10px] font-medium uppercase tracking-[0.12em] text-ink-3">
-            Switch branch
-          </div>
-          <label className="flex items-center gap-2 rounded-md border border-edge bg-desk/60 px-2.5 py-2 focus-within:border-ink-3/60">
-            <Search className="size-3.5 shrink-0 text-ink-3" strokeWidth={1.75} />
-            <input
-              autoFocus
-              aria-label="Search branches"
-              placeholder="Search branches…"
-              value={branchQuery}
-              onChange={(event) => setBranchQuery(event.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
-            />
-          </label>
-          <div className="mt-2 max-h-64 overflow-y-auto overscroll-contain pr-1 scrollbar-thin">
-            {visibleBranches.length ? (
-              visibleBranches.map((branch) => (
-                <button
-                  key={branch}
-                  type="button"
-                  title={branch}
-                  className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[12.5px] text-ink-2 hover:bg-raise hover:text-ink focus-visible:bg-raise focus-visible:text-ink focus-visible:outline-none"
-                  onClick={() => {
-                    setBranchMenuOpen(false);
-                    setBranchQuery("");
-                    if (branch === current) return;
-                    void act(
-                      "branch",
-                      Effect.flatMap(Git, (g) => g.checkout(path, branch)),
-                    );
-                  }}
-                >
-                  <span className="flex size-4 shrink-0 items-center justify-center">
-                    {branch === current ? (
-                      <Check className="size-3.5 text-ok" strokeWidth={2} />
-                    ) : null}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{branch}</span>
-                </button>
-              ))
-            ) : (
-              <p className="px-2 py-6 text-center text-[12px] text-ink-3">
-                No branches match “{branchQuery.trim()}”.
-              </p>
-            )}
-          </div>
-        </PopoverPopup>
-      </Popover>
+      <SearchableBranchPicker
+        branches={branches}
+        value={current}
+        onChange={(branch) => void act("branch", Effect.flatMap(Git, (g) => g.checkout(path, branch)))}
+        label={`Branch for ${path.split("/").pop() ?? path}`}
+        heading="Switch branch"
+        buttonText={busy === "branch" ? "Switching…" : undefined}
+        disabled={disabled || busy !== null}
+      />
       <IconButton
         size={6}
         label={hasUpstream ? `Pull ${current}` : `${current || "This branch"} has no upstream`}
