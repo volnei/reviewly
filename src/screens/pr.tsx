@@ -45,6 +45,7 @@ import { useLocalClone } from "@/features/pr/clone";
 import { SubmitDialog, SubmitReviewButton } from "@/features/pr/decide";
 import { lineId } from "@/features/pr/diff";
 import { EditableTitle } from "@/features/pr/editable";
+import { orderByPath } from "@/features/pr/file-order";
 import { FilesColumn, type FilesOrder } from "@/features/pr/files-column";
 import { liftOf, type StepActions, useGuided } from "@/features/pr/guided";
 import { LayerHeading, orderByLayers, useLayers } from "@/features/pr/layers";
@@ -338,14 +339,11 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     ...promptOpts,
   });
   // In layer order the read and j/k follow the plan; the column shows the slices.
-  const orderedFiles = useMemo(
-    () => (order === "layer" && layers.plan ? orderByLayers(layers.plan, files) : files),
-    [order, layers.plan, files],
-  );
-  const shownFiles = useMemo(
-    () => (onlyChanged && sinceReview?.files ? sinceReview.files : orderedFiles),
-    [onlyChanged, sinceReview, orderedFiles],
-  );
+  const shownFiles = useMemo(() => {
+    const updatedFiles = onlyChanged ? sinceReview?.files : null;
+    if (order === "layer" && layers.plan) return updatedFiles ?? orderByLayers(layers.plan, files);
+    return orderByPath(updatedFiles ?? files);
+  }, [order, layers.plan, files, onlyChanged, sinceReview?.files]);
   const headingFor = useCallback(
     (path: string) => {
       const plan = order === "layer" ? layers.plan : null;

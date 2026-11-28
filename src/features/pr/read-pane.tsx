@@ -256,7 +256,7 @@ export function ReadPane({
   if (folds.key !== comparisonKey) {
     setFolds({ key: comparisonKey, overrides: new Map() });
   }
-  const measuredSizes = useRef(new Map<number, number>());
+  const measuredSizes = useRef(new Map<string, number>());
   const isFileOpen = useCallback(
     (index: number) => {
       const file = files[index];
@@ -264,8 +264,8 @@ export function ReadPane({
     },
     [files, folds, reasons],
   );
-  const setFileOpen = useCallback((path: string, index: number, open: boolean) => {
-    measuredSizes.current.delete(index);
+  const setFileOpen = useCallback((path: string, open: boolean) => {
+    measuredSizes.current.delete(path);
     setFolds((current) => ({
       ...current,
       overrides: new Map(current.overrides).set(path, open),
@@ -307,10 +307,13 @@ export function ReadPane({
   const currentItem = virtualItems.find((item) => item.end > top);
   const currentIndex = currentItem?.index ?? (top <= listOffset ? 0 : files.length - 1);
   const currentPath = files[currentIndex]?.filename ?? null;
-  for (const item of virtualItems) measuredSizes.current.set(item.index, item.size);
+  for (const item of virtualItems) {
+    const file = files[item.index];
+    if (file) measuredSizes.current.set(file.filename, item.size);
+  }
   let geometryStart = listOffset;
   const fileGeometry = files.map((file, index) => {
-    const size = measuredSizes.current.get(index) ?? estimateFileHeight(file, !isFileOpen(index)) + 32;
+    const size = measuredSizes.current.get(file.filename) ?? estimateFileHeight(file, !isFileOpen(index)) + 32;
     const geometry = { start: geometryStart, size, end: geometryStart + size };
     geometryStart += size;
     return geometry;
@@ -430,7 +433,7 @@ export function ReadPane({
       if (index == null) return;
       setTargetPath(path);
       if (side != null && line != null && !isFileOpen(index)) {
-        setFileOpen(path, index, true);
+        setFileOpen(path, true);
       }
       virtualizer.scrollToIndex(index, { align });
       let attempts = 0;
@@ -564,7 +567,7 @@ export function ReadPane({
             disabled={composing?.path === currentPath}
             onToggle={() => {
               const open = !isFileOpen(currentIndex);
-              setFileOpen(currentPath, currentIndex, open);
+              setFileOpen(currentPath, open);
               if (!open) requestAnimationFrame(() => reveal(currentPath));
             }}
           />
@@ -796,7 +799,7 @@ export function ReadPane({
                       reason={reason}
                       ctx={ctx}
                       open={open}
-                      onOpenChange={(next) => setFileOpen(f.filename, item.index, next)}
+                      onOpenChange={(next) => setFileOpen(f.filename, next)}
                     />
                   </div>
                 );
