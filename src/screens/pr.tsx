@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Moon,
   PanelLeftClose,
+  RefreshCw,
   Sparkles,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -116,6 +117,7 @@ interface LocalComparison {
   files: ReadonlyArray<ReviewFile>;
   error: unknown;
   refresh: () => Promise<unknown>;
+  refreshing: boolean;
   back: () => Promise<void>;
   comparisonForm: ReactNode;
 }
@@ -1328,6 +1330,19 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </span>
       ) : null}
       <span className="flex-1" />
+      {branch ? (
+        <IconButton
+          label={branch.refreshing ? "Refreshing branch comparison…" : "Refresh branch comparison"}
+          onClick={() => void branch.refresh()}
+          disabled={branch.refreshing}
+        >
+          <RefreshCw
+            className={branch.refreshing ? "size-4 animate-spin" : "size-4"}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </IconButton>
+      ) : null}
       {!branch ? <IconButton label="Snooze until tomorrow (s)" onClick={snooze}>
         <Moon className="size-4" strokeWidth={1.75} />
       </IconButton> : null}
@@ -1402,6 +1417,8 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
       myReview?.state,
       ahead,
       view,
+      branch?.refresh,
+      branch?.refreshing,
     ],
   );
 

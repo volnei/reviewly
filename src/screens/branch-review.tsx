@@ -124,6 +124,7 @@ export function BranchReviewScreen() {
           mergeBase: compare.data?.mergeBase ?? "",
           error: compare.error,
           refresh: compare.refetch,
+          refreshing: compare.isFetching,
           back,
           comparisonForm,
         }}
