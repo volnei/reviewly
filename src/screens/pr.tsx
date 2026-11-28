@@ -209,6 +209,13 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const viewed = useMemo(() => new Set(review.viewed), [review.viewed]);
   const pull = branch ? branch.pull : pr.pull.data;
   const files = branch ? branch.files : pr.files.data ?? [];
+  const largestFile = useMemo(
+    () => files.reduce<ReviewFile | undefined>(
+      (largest, file) => !largest || file.changes > largest.changes ? file : largest,
+      undefined,
+    )?.filename,
+    [files],
+  );
   const revision = useMemo(() => pull ? { head: pull.head.sha, base: pull.base.sha } : null, [pull?.head.sha, pull?.base.sha]);
   const drafts = useMemo(() => review.drafts.map((draft) =>
     revision && (draft.anchor || draft.needsPlacement) && (branch || pr.files.data)
@@ -1867,6 +1874,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           ) : null}
           <ReadPane
             header={reviewHeader}
+            largestFile={largestFile}
             view={view}
             reviewKey={prKey}
             localBranch={!!branch}

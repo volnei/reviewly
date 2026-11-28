@@ -1,6 +1,6 @@
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Effect } from "effect";
-import { Check, Copy, ExternalLink, Link2 } from "lucide-react";
+import { Check, ChevronRight, Copy, ExternalLink, Link2 } from "lucide-react";
 import {
   type MutableRefObject,
   type ReactNode,
@@ -87,6 +87,7 @@ export interface ReadNavigation {
 
 export function ReadPane({
   header,
+  largestFile,
   view,
   reviewKey,
   localBranch = false,
@@ -150,6 +151,7 @@ export function ReadPane({
   onCurrentFile,
 }: {
   header: ReactNode;
+  largestFile?: string;
   view: PrView;
   reviewKey?: string;
   localBranch?: boolean;
@@ -231,7 +233,8 @@ export function ReadPane({
   onCurrentFile: (path: string | null) => void;
 }) {
   const positions = useRef(new Map<string, number>());
-  const scrollKey = `${reviewKey ?? `${prRef.owner}/${prRef.repo}#${pull.number}`}:${view}`;
+  const comparisonKey = reviewKey ?? `${prRef.owner}/${prRef.repo}#${pull.number}`;
+  const scrollKey = `${comparisonKey}:${view}`;
   useLayoutEffect(() => {
     const root = scrollRef.current;
     if (root) root.scrollTop = positions.current.get(scrollKey) ?? 0;
@@ -248,8 +251,30 @@ export function ReadPane({
     () => files.map((file) => (hideNoise ? classify(file as unknown as PullFile) : null)),
     [files, hideNoise],
   );
-  const openFiles = useRef(new Map<string, boolean>());
-  const [, setOpenVersion] = useState(0);
+  const [folds, setFolds] = useState(() => ({
+    key: comparisonKey,
+    initiallyCollapsed: largestFile,
+    overrides: new Map<string, boolean>(),
+  }));
+  if (folds.key !== comparisonKey || (folds.initiallyCollapsed === undefined && largestFile !== undefined)) {
+    setFolds({ key: comparisonKey, initiallyCollapsed: largestFile, overrides: new Map() });
+  }
+  const measuredSizes = useRef(new Map<number, number>());
+  const isFileOpen = useCallback(
+    (index: number) => {
+      const file = files[index];
+      return folds.overrides.get(file.filename) ??
+        (file.filename !== folds.initiallyCollapsed && !reasons[index] && !shouldFoldLargeDiff(file));
+    },
+    [files, folds, reasons],
+  );
+  const setFileOpen = useCallback((path: string, index: number, open: boolean) => {
+    measuredSizes.current.delete(index);
+    setFolds((current) => ({
+      ...current,
+      overrides: new Map(current.overrides).set(path, open),
+    }));
+  }, []);
   const [targetPath, setTargetPath] = useState<string | null>(null);
   const pinned = useMemo(() => {
     const indices = new Set<number>();
@@ -271,10 +296,7 @@ export function ReadPane({
     count: files.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => {
-      const file = files[index];
-      const reason = reasons[index];
-      const open = openFiles.current.get(file.filename) ?? (!reason && !shouldFoldLargeDiff(file));
-      return estimateFileHeight(file, !open) + 32;
+      return estimateFileHeight(files[index], !isFileOpen(index)) + 32;
     },
     getItemKey: (index) => files[index]?.filename ?? index,
     overscan: 2,
@@ -287,15 +309,12 @@ export function ReadPane({
   const fileView = view === "files" || view === "guided";
   const top = virtualizer.scrollOffset ?? 0;
   const currentItem = virtualItems.find((item) => item.end > top);
-  const currentFile = files[currentItem?.index ?? (top <= listOffset ? 0 : files.length - 1)];
-  const currentPath = currentFile?.filename ?? null;
-  const measuredSizes = useRef(new Map<number, number>());
+  const currentIndex = currentItem?.index ?? (top <= listOffset ? 0 : files.length - 1);
+  const currentPath = files[currentIndex]?.filename ?? null;
   for (const item of virtualItems) measuredSizes.current.set(item.index, item.size);
   let geometryStart = listOffset;
   const fileGeometry = files.map((file, index) => {
-    const reason = reasons[index];
-    const open = openFiles.current.get(file.filename) ?? (!reason && !shouldFoldLargeDiff(file));
-    const size = measuredSizes.current.get(index) ?? estimateFileHeight(file, !open) + 32;
+    const size = measuredSizes.current.get(index) ?? estimateFileHeight(file, !isFileOpen(index)) + 32;
     const geometry = { start: geometryStart, size, end: geometryStart + size };
     geometryStart += size;
     return geometry;
@@ -414,10 +433,8 @@ export function ReadPane({
       const index = fileIndex.get(path);
       if (index == null) return;
       setTargetPath(path);
-      if (side != null && line != null && openFiles.current.get(path) !== true) {
-        openFiles.current.set(path, true);
-        measuredSizes.current.delete(index);
-        setOpenVersion((version) => version + 1);
+      if (side != null && line != null && !isFileOpen(index)) {
+        setFileOpen(path, index, true);
       }
       virtualizer.scrollToIndex(index, { align });
       let attempts = 0;
@@ -434,7 +451,7 @@ export function ReadPane({
       };
       requestAnimationFrame(finish);
     },
-    [fileIndex, virtualizer],
+    [fileIndex, isFileOpen, setFileOpen, virtualizer],
   );
   const stepVirtualHunk = useCallback(
     (direction: number) => {
@@ -487,7 +504,7 @@ export function ReadPane({
       raf = 0;
       const bottom = root.scrollTop + root.clientHeight + 8;
       for (const item of virtualizer.getVirtualItems()) {
-        if (item.start < root.scrollTop + 8 && item.end <= bottom) {
+        if (item.start < root.scrollTop + 8 && item.end <= bottom && isFileOpen(item.index)) {
           const path = files[item.index]?.filename;
           if (path) onFileEnd(path);
         }
@@ -501,7 +518,7 @@ export function ReadPane({
       root.removeEventListener("scroll", onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [files, onFileEnd, scrollRef, view, virtualizer]);
+  }, [files, isFileOpen, onFileEnd, scrollRef, view, virtualizer]);
   const jumpToHit = useCallback(
     (hit: DiffHit) => reveal(hit.path, hit.side, hit.line, "center"),
     [reveal],
@@ -546,6 +563,15 @@ export function ReadPane({
           aria-label="Current file"
           className="flex h-9 shrink-0 items-center gap-3 border-b border-hair bg-desk px-4"
         >
+          <FileCollapseToggle
+            open={isFileOpen(currentIndex)}
+            disabled={composing?.path === currentPath}
+            onToggle={() => {
+              const open = !isFileOpen(currentIndex);
+              setFileOpen(currentPath, currentIndex, open);
+              if (!open) requestAnimationFrame(() => reveal(currentPath));
+            }}
+          />
           <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={currentPath}>
             {currentPath}
           </span>
@@ -759,8 +785,7 @@ export function ReadPane({
               {virtualItems.map((item) => {
                 const f = files[item.index];
                 const reason = reasons[item.index];
-                const open =
-                  openFiles.current.get(f.filename) ?? (!reason && !shouldFoldLargeDiff(f));
+                const open = isFileOpen(item.index);
                 return (
                   <div
                     key={item.key}
@@ -775,11 +800,7 @@ export function ReadPane({
                       reason={reason}
                       ctx={ctx}
                       open={open}
-                      onOpenChange={(next) => {
-                        openFiles.current.set(f.filename, next);
-                        measuredSizes.current.delete(item.index);
-                        setOpenVersion((version) => version + 1);
-                      }}
+                      onOpenChange={(next) => setFileOpen(f.filename, item.index, next)}
                     />
                   </div>
                 );
@@ -1089,9 +1110,14 @@ function FileSection({
     <section
       id={fileAnchor(f.filename)}
       data-file={f.filename}
-      className="min-w-0 scroll-mt-10 border-t border-hair pt-1"
+      className="min-w-0 border-t border-hair pt-1"
     >
       <header className="group/file flex h-9 items-center gap-3 bg-page px-1">
+        <FileCollapseToggle
+          open={open}
+          disabled={ctx.composing?.path === f.filename}
+          onToggle={() => onOpenChange(!open)}
+        />
         <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink">{f.filename}</span>
         {f.previous_filename ? (
           <span className="mono truncate text-[11px] text-ink-3">was {f.previous_filename}</span>
@@ -1180,10 +1206,35 @@ function FileSection({
         >
           {reason ? FOLD_WHY[reason] : "Folded"} — {f.changes} line{f.changes === 1 ? "" : "s"}{" "}
           changed.
-          <span className="text-ink-2">Show it anyway</span>
+          <span className="text-ink-2">Show diff</span>
         </button>
       )}
     </section>
+  );
+}
+
+function FileCollapseToggle({
+  open,
+  disabled,
+  onToggle,
+}: {
+  open: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  const label = open ? "Collapse file" : "Expand file";
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-expanded={open}
+      disabled={disabled}
+      title={disabled ? "Finish the open comment before collapsing this file" : label}
+      onClick={onToggle}
+      className="grid size-6 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink disabled:opacity-50"
+    >
+      <ChevronRight className={cn("size-4", open && "rotate-90")} aria-hidden="true" />
+    </button>
   );
 }
 
