@@ -1078,7 +1078,7 @@ function FileSection({
       data-file={f.filename}
       className="min-w-0 scroll-mt-10 border-t border-hair pt-1"
     >
-      <header className="group/file sticky top-0 z-10 flex h-9 items-center gap-3 bg-page/95 px-1 backdrop-blur">
+      <header className="group/file flex h-9 items-center gap-3 bg-page px-1">
         <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink">{f.filename}</span>
         {f.previous_filename ? (
           <span className="mono truncate text-[11px] text-ink-3">was {f.previous_filename}</span>

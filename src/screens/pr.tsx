@@ -2043,7 +2043,7 @@ interface Target {
 }
 
 const prScroll = new Map<string, number>();
-/** Where a target lands: this far below the top of the read, under the sticky file header. */
+/** Leave reading context above a review target. */
 const LAND = 120;
 
 /** The shape of the page while GitHub answers: a column of files, a read, nothing to click yet. */
