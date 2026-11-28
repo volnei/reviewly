@@ -209,6 +209,10 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const viewed = useMemo(() => new Set(review.viewed), [review.viewed]);
   const pull = branch ? branch.pull : pr.pull.data;
   const files = branch ? branch.files : pr.files.data ?? [];
+  const reviewedFiles = useMemo(
+    () => files.filter(({ filename }) => viewed.has(filename)).length,
+    [files, viewed],
+  );
   const revision = useMemo(() => pull ? { head: pull.head.sha, base: pull.base.sha } : null, [pull?.head.sha, pull?.base.sha]);
   const drafts = useMemo(() => review.drafts.map((draft) =>
     revision && (draft.anchor || draft.needsPlacement) && (branch || pr.files.data)
@@ -1321,6 +1325,11 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           </IconButton>
         </span>
       ) : null}
+      {pull ? (
+        <span className="tnum shrink-0 whitespace-nowrap text-[12px] text-ink-2">
+          {reviewedFiles}/{files.length} files reviewed
+        </span>
+      ) : null}
       {(view === "files" || view === "guided") && ahead ? (
         <span
           className="tnum text-[12.5px] text-ink-3"
@@ -1416,6 +1425,8 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
       prKey,
       myReview?.state,
       ahead,
+      reviewedFiles,
+      files.length,
       view,
       branch?.refresh,
       branch?.refreshing,
@@ -1480,9 +1491,6 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
               </span>
             </UserCard>
           ) : null}
-          <span className="pr-review-progress pr-header-stat">
-            {files.filter((f) => viewed.has(f.filename)).length}/{files.length} files reviewed
-          </span>
           {pull?.mergeable === false ? <span className="text-del">Merge conflicts</span> : null}
           {pr.checks.data ? (
             <Button

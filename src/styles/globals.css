@@ -1952,10 +1952,6 @@ mark.dm {
   background: var(--workspace-soft);
   font-size: 11px;
 }
-.pr-review-progress {
-  margin-left: auto;
-  color: var(--ink-2);
-}
 .pr-metadata {
   margin-top: 10px;
   font-size: 12px;
@@ -2123,9 +2119,6 @@ mark.dm {
   .pr-tabs {
     gap: 18px;
     padding-inline: 20px;
-  }
-  .pr-review-progress {
-    margin-left: 0;
   }
 }
 
