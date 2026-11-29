@@ -15,6 +15,7 @@ import {
 import { toast } from "@/app/toast";
 import { IconButton } from "@/components/icon-button";
 import { TabsPanel } from "@/components/ui/tabs";
+import type { FileFold } from "@/features/pr/review-state";
 import { useEffectQuery } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { githubWebUrl } from "@/effect/services/Auth";
@@ -115,7 +116,8 @@ export function ReadPane({
   onResolve,
   onComment,
   onClosePull,
-  onViewedChange,
+  fileFolds,
+  onFileStateChange,
   autoMarkViewedOnScroll,
   viewed,
   scrollRef,
@@ -179,7 +181,8 @@ export function ReadPane({
   onResolve: (thread: Thread, resolve: boolean) => Promise<void>;
   onComment: (body: string) => Promise<void>;
   onClosePull?: () => void | Promise<void>;
-  onViewedChange: (path: string, viewed: boolean) => void;
+  fileFolds?: Readonly<Record<string, FileFold>>;
+  onFileStateChange: (path: string, open: boolean, viewed: boolean) => void;
   autoMarkViewedOnScroll: boolean;
   viewed: ReadonlySet<string>;
   scrollRef: React.RefObject<HTMLDivElement>;
@@ -249,31 +252,21 @@ export function ReadPane({
     () => files.map((file) => (hideNoise ? classify(file as unknown as PullFile) : null)),
     [files, hideNoise],
   );
-  const [folds, setFolds] = useState(() => ({
-    key: comparisonKey,
-    overrides: new Map<string, { open: boolean; viewed: boolean }>(),
-  }));
-  if (folds.key !== comparisonKey) {
-    setFolds({ key: comparisonKey, overrides: new Map() });
-  }
   const measuredSizes = useRef(new Map<string, number>());
   const isFileOpen = useCallback(
     (index: number) => {
       const file = files[index];
       const isViewed = viewed.has(file.filename);
-      const override = folds.overrides.get(file.filename);
+      const override = fileFolds?.[file.filename];
       if (override?.viewed === isViewed) return override.open;
       return !isViewed && !reasons[index] && !shouldFoldLargeDiff(file);
     },
-    [files, folds, reasons, viewed],
+    [fileFolds, files, reasons, viewed],
   );
   const setFileOpen = useCallback((path: string, open: boolean, isViewed = viewed.has(path)) => {
     measuredSizes.current.delete(path);
-    setFolds((current) => ({
-      ...current,
-      overrides: new Map(current.overrides).set(path, { open, viewed: isViewed }),
-    }));
-  }, [viewed]);
+    onFileStateChange(path, open, isViewed);
+  }, [onFileStateChange, viewed]);
   const [targetPath, setTargetPath] = useState<string | null>(null);
   const pinned = useMemo(() => {
     const indices = new Set<number>();
@@ -460,12 +453,11 @@ export function ReadPane({
     const mark = !viewed.has(path);
     if (mark && composing?.path === path) return;
     setFileOpen(path, !mark, mark);
-    onViewedChange(path, mark);
     if (mark) {
       const next = files.find((file, i) => i > index && !viewed.has(file.filename));
       requestAnimationFrame(() => reveal(next?.filename ?? path));
     }
-  }, [composing?.path, fileIndex, files, onViewedChange, reveal, setFileOpen, viewed]);
+  }, [composing?.path, fileIndex, files, reveal, setFileOpen, viewed]);
 
   const stepVirtualHunk = useCallback(
     (direction: number) => {
@@ -524,9 +516,8 @@ export function ReadPane({
           const path = files[item.index]?.filename;
           if (path && item.start < top && item.end <= bottom &&
               !viewed.has(path) && composing?.path !== path && isFileOpen(item.index)) {
-            // Leave the diff open in this session so scrolling does not jump.
+            // Preserve the open diff when marking it through scrolling.
             setFileOpen(path, true, true);
-            onViewedChange(path, true);
           }
         }
       });
@@ -537,7 +528,7 @@ export function ReadPane({
       if (frame) cancelAnimationFrame(frame);
     };
   }, [autoMarkViewedOnScroll, composing?.path, fileView, files, isFileOpen,
-      onViewedChange, scrollRef, setFileOpen, viewed, virtualizer]);
+      scrollRef, setFileOpen, viewed, virtualizer]);
 
   const jumpToHit = useCallback(
     (hit: DiffHit) => reveal(hit.path, hit.side, hit.line, "center"),

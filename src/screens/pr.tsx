@@ -667,13 +667,21 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     [shownFiles, current, jumpTo, order, guided.plan, guided.step, guided.nextIndex, jumpToStep],
   );
 
-  const setViewed = useCallback(
-    (path: string, isViewed: boolean) =>
-      updateReview(prKey, (r) =>
-        r.viewed.includes(path) === isViewed
-          ? r
-          : { ...r, viewed: isViewed ? [...r.viewed, path] : r.viewed.filter((file) => file !== path) },
-      ),
+  const setFileState = useCallback(
+    (path: string, open: boolean, isViewed: boolean) =>
+      updateReview(prKey, (review) => {
+        const wasViewed = review.viewed.includes(path);
+        const fold = review.fileFolds?.[path];
+        if (wasViewed === isViewed && fold?.open === open && fold.viewed === isViewed) return review;
+        const viewed = wasViewed === isViewed
+          ? review.viewed
+          : isViewed ? [...review.viewed, path] : review.viewed.filter((file) => file !== path);
+        return {
+          ...review,
+          viewed,
+          fileFolds: { ...review.fileFolds, [path]: { open, viewed: isViewed } },
+        };
+      }),
     [prKey],
   );
   const toggleCurrentViewed = useCallback(() => {
@@ -1955,7 +1963,8 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             onFindClose={() => setFind(false)}
             tourOn={view === "guided" && !!guided.plan}
             onLeaveTour={leaveTour}
-            onViewedChange={setViewed}
+            fileFolds={review.fileFolds}
+            onFileStateChange={setFileState}
             autoMarkViewedOnScroll={prefs.autoMarkViewedOnScroll}
             viewed={viewed}
             scrollRef={scrollRef}

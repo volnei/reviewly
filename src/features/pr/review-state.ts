@@ -28,6 +28,9 @@ const Draft = Schema.Struct({
   })),
   needsPlacement: Schema.optionalKey(Schema.Boolean),
 });
+const FileFold = Schema.Struct({ open: Schema.Boolean, viewed: Schema.Boolean });
+export type FileFold = typeof FileFold.Type;
+
 const PrReview = Schema.Struct({
   headSha: Schema.NullOr(Schema.String),
   /** The head you read last time, while it differs from headSha: "since you last looked". */
@@ -36,6 +39,7 @@ const PrReview = Schema.Struct({
   /** The head you sent your last review against: the base of "what changed since". */
   reviewedSha: Schema.NullOr(Schema.String),
   viewed: Schema.Array(Schema.String),
+  fileFolds: Schema.optionalKey(Schema.Record(Schema.String, FileFold)),
   drafts: Schema.Array(Draft),
   body: Schema.String,
   event: Schema.NullOr(ReviewEvent),
