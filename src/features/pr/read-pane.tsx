@@ -83,6 +83,7 @@ export interface ReadNavigation {
   jumpToLine: (path: string, side: "L" | "R", line: number, onReveal?: () => void) => void;
   positionOf: (path: string, side?: "L" | "R", line?: number) => number | null;
   stepHunk: (direction: number) => void;
+  toggleViewed: (path: string) => void;
 }
 
 export function ReadPane({
@@ -114,7 +115,7 @@ export function ReadPane({
   onResolve,
   onComment,
   onClosePull,
-  onMarkRead,
+  onViewedChange,
   viewed,
   scrollRef,
   guided,
@@ -124,7 +125,6 @@ export function ReadPane({
   stepActions,
   onDraftTour,
   since,
-  onFileEnd,
   prRef,
   ops,
   canEdit,
@@ -178,7 +178,7 @@ export function ReadPane({
   onResolve: (thread: Thread, resolve: boolean) => Promise<void>;
   onComment: (body: string) => Promise<void>;
   onClosePull?: () => void | Promise<void>;
-  onMarkRead: (path: string) => void;
+  onViewedChange: (path: string, viewed: boolean) => void;
   viewed: ReadonlySet<string>;
   scrollRef: React.RefObject<HTMLDivElement>;
   guided: Guided;
@@ -191,8 +191,6 @@ export function ReadPane({
   /** Every stop's comment into the review at once. */
   onDraftTour?: () => void;
   since: Since | null;
-  /** Called once a file's end has been on screen with its start scrolled past — if the reader wants that. */
-  onFileEnd?: (path: string) => void;
   prRef: PrRef;
   ops: CommentOps;
   /** The author can edit the title and the description in place. */
@@ -251,7 +249,7 @@ export function ReadPane({
   );
   const [folds, setFolds] = useState(() => ({
     key: comparisonKey,
-    overrides: new Map<string, boolean>(),
+    overrides: new Map<string, { open: boolean; viewed: boolean }>(),
   }));
   if (folds.key !== comparisonKey) {
     setFolds({ key: comparisonKey, overrides: new Map() });
@@ -260,17 +258,20 @@ export function ReadPane({
   const isFileOpen = useCallback(
     (index: number) => {
       const file = files[index];
-      return folds.overrides.get(file.filename) ?? (!reasons[index] && !shouldFoldLargeDiff(file));
+      const isViewed = viewed.has(file.filename);
+      const override = folds.overrides.get(file.filename);
+      if (override?.viewed === isViewed) return override.open;
+      return !isViewed && !reasons[index] && !shouldFoldLargeDiff(file);
     },
-    [files, folds, reasons],
+    [files, folds, reasons, viewed],
   );
-  const setFileOpen = useCallback((path: string, open: boolean) => {
+  const setFileOpen = useCallback((path: string, open: boolean, isViewed = viewed.has(path)) => {
     measuredSizes.current.delete(path);
     setFolds((current) => ({
       ...current,
-      overrides: new Map(current.overrides).set(path, open),
+      overrides: new Map(current.overrides).set(path, { open, viewed: isViewed }),
     }));
-  }, []);
+  }, [viewed]);
   const [targetPath, setTargetPath] = useState<string | null>(null);
   const pinned = useMemo(() => {
     const indices = new Set<number>();
@@ -387,7 +388,6 @@ export function ReadPane({
     viewer,
     ops,
     viewed,
-    onMarkRead,
   };
   const marks: MapMark[] = useMemo(
     () => [
@@ -452,6 +452,19 @@ export function ReadPane({
     },
     [fileIndex, isFileOpen, setFileOpen, virtualizer],
   );
+  const toggleViewed = useCallback((path: string) => {
+    const index = fileIndex.get(path);
+    if (index == null) return;
+    const mark = !viewed.has(path);
+    if (mark && composing?.path === path) return;
+    setFileOpen(path, !mark, mark);
+    onViewedChange(path, mark);
+    if (mark) {
+      const next = files.find((file, i) => i > index && !viewed.has(file.filename));
+      requestAnimationFrame(() => reveal(next?.filename ?? path));
+    }
+  }, [composing?.path, fileIndex, files, onViewedChange, reveal, setFileOpen, viewed]);
+
   const stepVirtualHunk = useCallback(
     (direction: number) => {
       const root = scrollRef.current;
@@ -477,11 +490,12 @@ export function ReadPane({
       jumpToLine: (path, side, line, onReveal) => reveal(path, side, line, "center", onReveal),
       positionOf,
       stepHunk: stepVirtualHunk,
+      toggleViewed,
     };
     return () => {
       navigationRef.current = null;
     };
-  }, [navigationRef, positionOf, reveal, stepVirtualHunk]);
+  }, [navigationRef, positionOf, reveal, stepVirtualHunk, toggleViewed]);
 
   useEffect(() => {
     if (fileView) onCurrentFile(currentPath);
@@ -493,31 +507,6 @@ export function ReadPane({
   };
   const jumpToLine = (path: string, line: number) => jumpToSide(path, "R", line);
 
-  // A file counts as read once you have scrolled through it: its start above
-  // the viewport, its end inside. Checked once per frame while scrolling.
-  useEffect(() => {
-    const root = scrollRef.current;
-    if (!root || !onFileEnd || (view !== "files" && view !== "guided")) return;
-    let raf = 0;
-    const check = () => {
-      raf = 0;
-      const bottom = root.scrollTop + root.clientHeight + 8;
-      for (const item of virtualizer.getVirtualItems()) {
-        if (item.start < root.scrollTop + 8 && item.end <= bottom && isFileOpen(item.index)) {
-          const path = files[item.index]?.filename;
-          if (path) onFileEnd(path);
-        }
-      }
-    };
-    const onScroll = () => {
-      if (!raf) raf = requestAnimationFrame(check);
-    };
-    root.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      root.removeEventListener("scroll", onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
-  }, [files, isFileOpen, onFileEnd, scrollRef, view, virtualizer]);
   const jumpToHit = useCallback(
     (hit: DiffHit) => reveal(hit.path, hit.side, hit.line, "center"),
     [reveal],
@@ -574,7 +563,11 @@ export function ReadPane({
           <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={currentPath}>
             {currentPath}
           </span>
-          <ViewedToggle viewed={viewed.has(currentPath)} onToggle={() => onMarkRead(currentPath)} />
+          <ViewedToggle
+            viewed={viewed.has(currentPath)}
+            disabled={!viewed.has(currentPath) && composing?.path === currentPath}
+            onToggle={() => toggleViewed(currentPath)}
+          />
         </header>
       ) : null}
       <div
@@ -800,6 +793,7 @@ export function ReadPane({
                       ctx={ctx}
                       open={open}
                       onOpenChange={(next) => setFileOpen(f.filename, next)}
+                      onToggleViewed={() => toggleViewed(f.filename)}
                     />
                   </div>
                 );
@@ -972,7 +966,6 @@ interface FileCtx {
   readonly viewer: S.Viewer | null;
   readonly ops: CommentOps;
   readonly viewed: ReadonlySet<string>;
-  readonly onMarkRead: (path: string) => void;
 }
 
 /**
@@ -986,12 +979,14 @@ function FileSection({
   ctx,
   open,
   onOpenChange,
+  onToggleViewed,
 }: {
   f: S.PullFile;
   reason: ReturnType<typeof classify>;
   ctx: FileCtx;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onToggleViewed: () => void;
 }) {
   const permalink = githubWebUrl(
     `${ctx.prRef.owner}/${ctx.prRef.repo}/blob/${ctx.headSha}/${f.filename}`,
@@ -1146,7 +1141,7 @@ function FileSection({
           {f.additions ? <span className="text-add">+{f.additions}</span> : null}{" "}
           {f.deletions ? <span className="text-del">−{f.deletions}</span> : null}
         </span>
-        <ViewedToggle viewed={read} onToggle={() => ctx.onMarkRead(f.filename)} />
+        <ViewedToggle viewed={read} disabled={!read && ctx.composing?.path === f.filename} onToggle={onToggleViewed} />
       </header>
       {open ? (
         <Diff
@@ -1197,7 +1192,7 @@ function FileSection({
               : undefined
           }
         />
-      ) : (
+      ) : read ? null : (
         <button
           type="button"
           onClick={() => onOpenChange(true)}
@@ -1237,14 +1232,24 @@ function FileCollapseToggle({
   );
 }
 
-function ViewedToggle({ viewed, onToggle }: { viewed: boolean; onToggle: () => void }) {
+function ViewedToggle({
+  viewed,
+  disabled,
+  onToggle,
+}: {
+  viewed: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
   return (
     <button
       type="button"
       aria-label={viewed ? "Viewed: mark as not viewed" : "Mark file as viewed"}
       aria-pressed={viewed}
+      disabled={disabled}
+      title={disabled ? "Finish the open comment before marking this file viewed" : undefined}
       onClick={onToggle}
-      className="file-viewed-toggle shrink-0"
+      className="file-viewed-toggle shrink-0 disabled:opacity-50"
     >
       <Check className="size-3.5" strokeWidth={2} />
       {viewed ? "Viewed" : "Mark viewed"}

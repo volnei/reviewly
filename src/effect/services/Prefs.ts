@@ -47,7 +47,6 @@ export const Prefs = Schema.Struct({
   threadsBeside: Schema.Boolean,
   filesOrder: Schema.Literals(["path", "layer", "guided"]),
   /** A file counts as read once its end has been on screen. */
-  autoMarkRead: Schema.Boolean,
   hideWhitespace: Schema.Boolean,
   wrapLines: Schema.Boolean,
   /** Lockfiles, snapshots, generated code: folded in the files column. */
@@ -129,7 +128,6 @@ const defaultPrefs: Prefs = {
   splitDiff: false,
   threadsBeside: false,
   filesOrder: "path",
-  autoMarkRead: true,
   hideWhitespace: false,
   wrapLines: true,
   hideNoise: true,

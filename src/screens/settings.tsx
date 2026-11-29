@@ -451,12 +451,6 @@ export function SettingsScreen() {
                 onChange={(v) => set("threadsBeside", v)}
               />
               <Toggle
-                label="Mark files read as you scroll past them"
-                hint="Mark a file as read when you reach its end. Press V to toggle it manually."
-                checked={prefs.autoMarkRead}
-                onChange={(v) => set("autoMarkRead", v)}
-              />
-              <Toggle
                 label="Hide whitespace-only changes"
                 hint="A reindent reads as unchanged. The diff says so where it folded one."
                 checked={prefs.hideWhitespace}

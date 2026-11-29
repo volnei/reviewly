@@ -667,21 +667,18 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     [shownFiles, current, jumpTo, order, guided.plan, guided.step, guided.nextIndex, jumpToStep],
   );
 
-  const markRead = useCallback(
-    (path: string) =>
-      updateReview(prKey, (r) => ({
-        ...r,
-        viewed: r.viewed.includes(path) ? r.viewed.filter((x) => x !== path) : [...r.viewed, path],
-      })),
-    [prKey],
-  );
-  const markReadOnce = useCallback(
-    (path: string) =>
+  const setViewed = useCallback(
+    (path: string, isViewed: boolean) =>
       updateReview(prKey, (r) =>
-        r.viewed.includes(path) ? r : { ...r, viewed: [...r.viewed, path] },
+        r.viewed.includes(path) === isViewed
+          ? r
+          : { ...r, viewed: isViewed ? [...r.viewed, path] : r.viewed.filter((file) => file !== path) },
       ),
     [prKey],
   );
+  const toggleCurrentViewed = useCallback(() => {
+    if (current) readNavigation.current?.toggleViewed(current);
+  }, [current]);
   const addDraft = useCallback(
     (d: Omit<Draft, "key">) => {
       const draft = { ...d, key: crypto.randomUUID() };
@@ -1140,7 +1137,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             setAsk((o) => !o);
             return true;
           case "v":
-            if (current) markRead(current);
+            toggleCurrentViewed();
             return true;
           case "x":
             if (order === "guided" && guided.plan) {
@@ -1185,8 +1182,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         stepFile,
         stepHunk,
         nextUnread,
-        current,
-        markRead,
+        toggleCurrentViewed,
         snooze,
         goTo,
         stack.step,
@@ -1256,11 +1252,9 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         },
         {
           id: "read",
-          label: "Mark this file read",
+          label: "Toggle Viewed for the current file",
           key: "v",
-          run: () => {
-            if (current) markRead(current);
-          },
+          run: toggleCurrentViewed,
         },
         ...(branch ? [] : [{ id: "snooze", label: "Snooze until tomorrow", key: "s", run: snooze },
         {
@@ -1286,8 +1280,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         ask,
         split,
         filesHidden,
-        current,
-        markRead,
+        toggleCurrentViewed,
         snooze,
         pull,
         openAiReview,
@@ -1947,7 +1940,6 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             onDraftChange={changeDraft}
             onDraftDiscard={discardDraft}
             since={since}
-            onFileEnd={prefs.autoMarkRead ? markReadOnce : undefined}
             onReply={reply}
             onResolve={resolve}
             onComment={comment}
@@ -1963,7 +1955,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             onFindClose={() => setFind(false)}
             tourOn={view === "guided" && !!guided.plan}
             onLeaveTour={leaveTour}
-            onMarkRead={markRead}
+            onViewedChange={setViewed}
             viewed={viewed}
             scrollRef={scrollRef}
             guided={guided}
