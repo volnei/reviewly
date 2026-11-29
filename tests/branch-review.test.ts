@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { anchorDraft, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates } from "@/features/pr/branch-review";
+import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates } from "@/features/pr/branch-review";
 import type { PullFile } from "@/effect/schema";
 import type { Draft } from "@/features/pr/thread";
 import { getReview, pullReviewKey, reviewStore, transferBranchReview, updateReview } from "@/features/pr/review-state";
@@ -149,4 +149,23 @@ test("a legacy anchor without surrounding context requires manual placement afte
   const legacy = { ...draft, anchor: { ...old, lines: ["target"] } };
   expect(mapDraft(legacy, files, old).needsPlacement).toBe(false);
   expect(mapDraft(legacy, files, current).needsPlacement).toBe(true);
+});
+
+
+test("matches PR titles to branch names in the correct remote, including closed PRs", () => {
+  const refs = ["refs/heads/fix/receipts", "refs/remotes/origin/fix/receipts", "refs/remotes/fork/fix/receipts", "refs/heads/main"];
+  const remotes = [
+    { name: "origin", url: "git@github.com:org/project.git", pushUrl: "git@github.com:org/project.git" },
+    { name: "fork", url: "git@github.com:developer/project.git", pushUrl: "git@github.com:developer/project.git" },
+  ];
+  const pulls = [
+    { title: "Restore after interruption", head: { ref: "fix/receipts", label: "ORG:fix/receipts", sha: "a" }, state: "closed" },
+    { title: "Add receipts to the log", head: { ref: "fix/receipts", label: "developer:fix/receipts", sha: "b" }, state: "open" },
+    { title: "Unrelated same-name fork branch", head: { ref: "fix/receipts", label: "third-party:fix/receipts", sha: "c" }, state: "open" },
+  ];
+  const titles = branchPullTitles(refs, remotes, "github.com", pulls);
+  expect(titles.get(refs[0])).toEqual(["Restore after interruption", "Add receipts to the log"]);
+  expect(titles.get(refs[1])).toEqual(["Restore after interruption"]);
+  expect(titles.get(refs[2])).toEqual(["Add receipts to the log"]);
+  expect(titles.has(refs[3])).toBe(false);
 });

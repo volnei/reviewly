@@ -691,7 +691,7 @@ const localTree = {
     { path: "notes.txt", status: "?" },
   ] as Array<{ path: string; status: string }>,
 };
-let localBranches = ["main", localTree.branch, "marina/idempotency-keys"];
+let localBranches = ["main", localTree.branch, "marina/idempotency-keys", "marina/batch"];
 let fixturePrNumber = 2190;
 let fixtureApplyNumber = 0;
 let fixtureSpecCreated = false;
@@ -1163,9 +1163,11 @@ const commands: Record<string, Handler> = {
     });
     if (full !== "acme/ledger-api") return [];
     return [
-      mk(2184, "Add idempotency keys to payment intents", marina, 2, {
-        labels: ["payments"],
-      }),
+      {
+        ...mk(2184, pull.title, marina, 2, { labels: ["payments"] }),
+        head: pull.head,
+        base: pull.base,
+      },
       mk(2190, "Retry path returns the first intent", marina, 1.5, {
         labels: ["payments"],
       }),
@@ -1182,7 +1184,11 @@ const commands: Record<string, Handler> = {
         state: "closed",
         merged: "2026-10-01T10:00:00Z",
       }),
-      mk(2141, "Experiment: batch intents", marina, 9, { state: "closed" }),
+      {
+        ...mk(2141, "Experiment: batch intents", marina, 9, { state: "closed" }),
+        head: { ...pull.head, ref: "marina/batch", label: "acme:marina/batch" },
+        base: pull.base,
+      },
     ];
   },
   monorepo_workspace: () => ({

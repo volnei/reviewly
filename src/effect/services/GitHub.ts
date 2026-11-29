@@ -70,6 +70,8 @@ export class GitHub extends Context.Service<
       repo: string,
       state?: "open" | "all",
     ) => Fx<ReadonlyArray<S.PullSummary>>;
+    /** PR titles and head refs, including closed PRs in repositories outside the mirror. */
+    readonly branchPickerPulls: (owner: string, repo: string) => Fx<ReadonlyArray<S.PullSummary>>;
     readonly setLabels: (ref: PrRef, labels: ReadonlyArray<string>) => Fx<ReadonlyArray<S.Label>>;
     readonly repoLabels: (owner: string, repo: string) => Fx<ReadonlyArray<S.Label>>;
     readonly collaborators: (owner: string, repo: string) => Fx<ReadonlyArray<S.UserRef>>;
@@ -268,6 +270,22 @@ export const GitHubLive = Layer.effect(
               catch: (error) => new TauriError({ cmd: "read_local_prs", message: String(error) }),
             })
           : t.invoke("gh_list_repo_pulls", { owner, repo }, Schema.Array(S.PullSummary)),
+      branchPickerPulls: (owner, repo) => {
+        if (!hasBackend()) {
+          return t.invoke("gh_list_repo_pulls", { owner, repo }, Schema.Array(S.PullSummary));
+        }
+        const slug = `${owner}/${repo}`;
+        return t.invoke(
+          "gh_list_repo_pulls_delta",
+          { repo: slug, prState: "all" },
+          Schema.Array(S.PullSummary),
+        ).pipe(
+          Effect.catch(() => Effect.tryPromise({
+            try: () => readRepoPrs(slug, "all"),
+            catch: (error) => new TauriError({ cmd: "read_local_prs", message: String(error) }),
+          })),
+        );
+      },
       reposOpenPrs: (repos) =>
         t.invoke("gh_list_repos_open_prs", { repos, prState: "open" }, Schema.Array(S.PullSummary)),
       setLabels: (ref, labels) =>

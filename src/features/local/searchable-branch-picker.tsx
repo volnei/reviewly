@@ -12,6 +12,7 @@ export function SearchableBranchPicker({
   heading,
   searchLabel = "Search branches",
   displayBranch = (branch) => branch,
+  branchDetails,
   buttonText,
   disabled,
   className,
@@ -23,6 +24,7 @@ export function SearchableBranchPicker({
   heading: string;
   searchLabel?: string;
   displayBranch?: (branch: string) => string;
+  branchDetails?: ReadonlyMap<string, ReadonlyArray<string>>;
   buttonText?: string;
   disabled?: boolean;
   className?: string;
@@ -31,9 +33,14 @@ export function SearchableBranchPicker({
   const [open, setOpen] = useState(false);
   const [branchQuery, setBranchQuery] = useState("");
   const query = branchQuery.trim().toLocaleLowerCase();
-  const visibleBranches = branches.filter((branch) =>
-    displayBranch(branch).toLocaleLowerCase().includes(query),
-  );
+  const visibleBranches = branches.flatMap((branch) => {
+    const name = displayBranch(branch);
+    const details = branchDetails?.get(branch);
+    const match = details?.find((detail) => detail.toLocaleLowerCase().includes(query));
+    return name.toLocaleLowerCase().includes(query) || match
+      ? [{ branch, name, detail: match ?? details?.[0] }]
+      : [];
+  });
 
   return (
     <Popover
@@ -79,12 +86,12 @@ export function SearchableBranchPicker({
         </label>
         <div className="mt-2 max-h-64 overflow-y-auto overscroll-contain pr-1 scrollbar-thin">
           {visibleBranches.length ? (
-            visibleBranches.map((branch) => (
+            visibleBranches.map(({ branch, name, detail }) => (
               <button
                 key={branch}
                 type="button"
-                title={displayBranch(branch)}
-                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[12.5px] text-ink-2 hover:bg-raise hover:text-ink focus-visible:bg-raise focus-visible:text-ink focus-visible:outline-none"
+                title={detail ? `${name} · ${detail}` : name}
+                className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-raise hover:text-ink focus-visible:bg-raise focus-visible:text-ink focus-visible:outline-none"
                 onClick={() => {
                   setOpen(false);
                   setBranchQuery("");
@@ -96,7 +103,10 @@ export function SearchableBranchPicker({
                     <Check className="size-3.5 text-ok" strokeWidth={2} />
                   ) : null}
                 </span>
-                <span className="min-w-0 flex-1 truncate">{displayBranch(branch)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{name}</span>
+                  {detail ? <span className="block truncate text-[11px] text-ink-3">{detail}</span> : null}
+                </span>
               </button>
             ))
           ) : (

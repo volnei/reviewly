@@ -7,9 +7,9 @@ import { useEffectQuery } from "@/effect/runtime";
 import type { PullDetail } from "@/effect/schema";
 import { useAuth } from "@/effect/services/Auth";
 import { Git } from "@/effect/services/Git";
-import { splitRepo, type PrRef } from "@/effect/services/GitHub";
+import { GitHub, splitRepo, type PrRef } from "@/effect/services/GitHub";
 import { SearchableBranchPicker } from "@/features/local/searchable-branch-picker";
-import { branchName, branchReviewKey, githubRemoteSlug } from "@/features/pr/branch-review";
+import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug } from "@/features/pr/branch-review";
 import { fromLocalId } from "@/lib/local-id";
 
 import { ReviewWorkspace } from "./pr";
@@ -24,6 +24,26 @@ export function BranchReviewScreen() {
     ["branch-review-refs", path],
     Effect.flatMap(Git, (g) => g.branchReviewRefs(path)),
   );
+  const remoteRepos = useMemo(() => [...new Set(
+    refs.data?.remotes.flatMap(({ url, pushUrl }) =>
+      [url, pushUrl].flatMap((remoteUrl) => {
+        const slug = githubRemoteSlug(remoteUrl, auth.host);
+        return slug ? [slug] : [];
+      }),
+    ),
+  )].sort(), [auth.host, refs.data?.remotes]);
+  const branchPulls = useEffectQuery(
+    ["branch-picker-pulls", auth.host, auth.viewer?.login, remoteRepos],
+    Effect.forEach(remoteRepos, (slug) => {
+      const [owner, repo] = slug.split("/");
+      return Effect.flatMap(GitHub, (github) => github.branchPickerPulls(owner, repo))
+        .pipe(Effect.orElseSucceed(() => []));
+    }, { concurrency: 3 }).pipe(Effect.map((pulls) => pulls.flat())),
+    { enabled: auth.signedIn && remoteRepos.length > 0, staleTime: 300_000 },
+  );
+  const pullTitles = useMemo(() => branchPullTitles(
+    refs.data?.refs ?? [], refs.data?.remotes ?? [], auth.host, branchPulls.data ?? [],
+  ), [auth.host, branchPulls.data, refs.data]);
   const valid = (ref: string) => refs.data?.refs.includes(ref) ?? false;
   const [head, setHead] = useState("");
   const [base, setBase] = useState("");
@@ -81,13 +101,21 @@ export function BranchReviewScreen() {
       }}
     >
       {!comparing ? <Button type="button" variant="ghost" onClick={back}>Back to repository</Button> : null}
-      <label className="grid gap-1 text-[12px] text-ink-2">
-        Branch
-        <select value={head} onChange={(e) => setHead(e.target.value)} className="max-w-72 rounded-md border border-edge bg-sink px-2 py-1.5 text-ink">
-          <option value="" disabled>Choose a branch</option>
-          {refs.data?.refs.map((r) => <option key={r} value={r}>{r.replace(/^refs\/(heads|remotes)\//, "")}</option>)}
-        </select>
-      </label>
+      <div className="grid gap-1 text-[12px] text-ink-2">
+        <span>Branch</span>
+        <SearchableBranchPicker
+          branches={refs.data?.refs ?? []}
+          value={head}
+          onChange={setHead}
+          label="Branch to review"
+          heading="Choose a branch to review"
+          searchLabel="Search branches or PR titles"
+          displayBranch={(ref) => ref.replace(/^refs\/(heads|remotes)\//, "")}
+          branchDetails={pullTitles}
+          buttonText={head ? undefined : "Choose a branch"}
+          className="min-w-36 max-w-72 border-edge bg-sink"
+        />
+      </div>
       <div className="grid gap-1 text-[12px] text-ink-2">
         <span>Base</span>
         <SearchableBranchPicker

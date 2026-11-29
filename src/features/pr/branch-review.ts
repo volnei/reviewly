@@ -1,4 +1,4 @@
-import type { PullFile } from "@/effect/schema";
+import type { LocalBranchReviewRefs, PullFile, PullSummary } from "@/effect/schema";
 import { parsePatch } from "@/lib/diff";
 
 import type { Draft } from "./thread";
@@ -135,6 +135,37 @@ export function githubRemoteSlug(url: string, host: string): string | null {
   }
   const slug = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
   return /^[\w.-]+\/[\w.-]+$/.test(slug) ? slug : null;
+}
+
+/** A tracked ref only inherits PR titles from its own GitHub remote. */
+export function branchPullTitles(
+  refs: ReadonlyArray<string>,
+  remotes: LocalBranchReviewRefs["remotes"],
+  host: string,
+  pulls: ReadonlyArray<Pick<PullSummary, "head" | "title">>,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const ownerOf = (url: string) => githubRemoteSlug(url, host)?.split("/")[0]?.toLowerCase();
+  const remoteOwners = new Map(remotes.map(({ name, url }) => [name, ownerOf(url)]));
+  const localOwners = new Set(remotes.flatMap(({ url, pushUrl }) => [ownerOf(url), ownerOf(pushUrl)]));
+  const byBranch = new Map<string, Array<{ owner: string; title: string }>>();
+  for (const { head, title } of pulls) {
+    const owner = head?.label?.split(":")[0]?.toLowerCase();
+    if (!head || !owner) continue;
+    const entry = { owner, title };
+    const titles = byBranch.get(head.ref);
+    if (titles) titles.push(entry);
+    else byBranch.set(head.ref, [entry]);
+  }
+
+  const titles = new Map<string, ReadonlyArray<string>>();
+  for (const ref of refs) {
+    const remote = /^refs\/remotes\/([^/]+)\//.exec(ref)?.[1];
+    const matches = byBranch.get(branchName(ref))?.filter(({ owner }) =>
+      remote ? owner === remoteOwners.get(remote) : localOwners.has(owner),
+    );
+    if (matches?.length) titles.set(ref, [...new Set(matches.map(({ title }) => title))]);
+  }
+  return titles;
 }
 
 export function repositoryCandidates(
