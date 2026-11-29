@@ -1,18 +1,25 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Effect } from "effect";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { toast } from "@/app/toast";
 import { Button } from "@/components/ui/button";
-import { useEffectQuery } from "@/effect/runtime";
-import type { PullDetail } from "@/effect/schema";
+import { run, useEffectQuery } from "@/effect/runtime";
+import type { LocalBranchReview, PullDetail } from "@/effect/schema";
 import { useAuth } from "@/effect/services/Auth";
 import { Git } from "@/effect/services/Git";
 import { GitHub, splitRepo, type PrRef } from "@/effect/services/GitHub";
+import { prefsStore } from "@/effect/services/Prefs";
 import { SearchableBranchPicker } from "@/features/local/searchable-branch-picker";
-import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug } from "@/features/pr/branch-review";
+import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug, savedBranchRevision } from "@/features/pr/branch-review";
+import { getReview } from "@/features/pr/review-state";
 import { fromLocalId } from "@/lib/local-id";
 
 import { ReviewWorkspace } from "./pr";
+
+const reviewQueryKey = (path: string, head: string, base: string) =>
+  ["branch-review", path, head, base] as const;
 
 export function BranchReviewScreen() {
   const { id } = useParams({ from: "/local/$id/review" });
@@ -20,6 +27,7 @@ export function BranchReviewScreen() {
   const path = fromLocalId(id);
   const navigate = useNavigate();
   const auth = useAuth();
+  const queryClient = useQueryClient();
   const refs = useEffectQuery(
     ["branch-review-refs", path],
     Effect.flatMap(Git, (g) => g.branchReviewRefs(path)),
@@ -57,12 +65,49 @@ export function BranchReviewScreen() {
   }, [refs.data, search.head, search.base]);
   const selectedHead = search.head ?? "";
   const selectedBase = search.base ?? "";
-  const comparing = valid(selectedHead) && valid(selectedBase) && selectedHead !== selectedBase;
+  const key = branchReviewKey(path, selectedHead, selectedBase);
+  const saved = prefsStore.get().restoreSession ? savedBranchRevision(getReview(key).headSha) : null;
+  const comparing = (Boolean(saved) || (valid(selectedHead) && valid(selectedBase))) &&
+    selectedHead !== selectedBase;
+  const comparisonKey = reviewQueryKey(path, selectedHead, selectedBase);
   const compare = useEffectQuery(
-    ["branch-review", path, selectedHead, selectedBase],
-    Effect.flatMap(Git, (g) => g.branchReview(path, selectedHead, selectedBase)),
-    { enabled: comparing, retry: false },
+    comparisonKey,
+    Effect.flatMap(Git, (g) => g.branchReview(
+      path, saved?.head ?? selectedHead, saved?.base ?? selectedBase,
+    )),
+    { enabled: comparing, retry: false, staleTime: Infinity, refetchOnReconnect: false },
   );
+  const latest = useEffectQuery(
+    ["branch-review-revision", path, selectedHead, selectedBase],
+    Effect.flatMap(Git, (g) => g.branchReviewRevision(path, selectedHead, selectedBase)),
+    { enabled: comparing && !!compare.data, retry: false, refetchInterval: 10_000, refetchOnWindowFocus: true },
+  );
+  const updateAvailable = !!(compare.data && latest.data &&
+    (compare.data.headSha !== latest.data.headSha || compare.data.baseSha !== latest.data.baseSha));
+  const { mutateAsync, isPending, error: refreshError, variables } = useMutation({
+    mutationFn: ([, repoPath, headRef, baseRef]: ReturnType<typeof reviewQueryKey>) =>
+      run(Effect.flatMap(Git, (git) => git.branchReview(repoPath, headRef, baseRef))),
+    onSuccess: (data, queryKey) => {
+      queryClient.setQueryData<LocalBranchReview>(queryKey, data);
+      const [, repoPath, headRef, baseRef] = queryKey;
+      void queryClient.invalidateQueries({
+        queryKey: ["branch-review-revision", repoPath, headRef, baseRef],
+      });
+    },
+    onError: (error, queryKey) => {
+      if (queryClient.getQueryData(queryKey)) toast.fail("Couldn’t refresh the branch review", error);
+    },
+  });
+  const refreshingThisComparison = variables?.[1] === path &&
+    variables[2] === selectedHead && variables[3] === selectedBase;
+  const refreshing = isPending && refreshingThisComparison;
+  const refresh = useCallback(async () => {
+    try {
+      await mutateAsync(reviewQueryKey(path, selectedHead, selectedBase));
+    } catch {
+      // Keep the current comparison visible. The mutation reports the failure.
+    }
+  }, [mutateAsync, path, selectedHead, selectedBase]);
   const back = useCallback(() => navigate({ to: "/local/$id", params: { id }, search: {} }), [id, navigate]);
   const repo = useMemo(() => {
     const remotes = refs.data?.remotes ?? [];
@@ -88,7 +133,6 @@ export function BranchReviewScreen() {
       changed_files: data.files.length, commits: null, labels: [], auto_merge: null,
     };
   }, [compare.data, selectedHead, selectedBase]);
-  const key = branchReviewKey(path, selectedHead, selectedBase);
   const comparisonForm = (
     <form
       aria-label="Branch comparison"
@@ -96,7 +140,7 @@ export function BranchReviewScreen() {
       onSubmit={(event) => {
         event.preventDefault();
         if (!valid(head) || !valid(base) || head === base) return;
-        if (head === selectedHead && base === selectedBase) void compare.refetch();
+        if (head === selectedHead && base === selectedBase) void refresh();
         else void navigate({ to: "/local/$id/review", params: { id }, search: { head, base } });
       }}
     >
@@ -130,8 +174,8 @@ export function BranchReviewScreen() {
           className="min-w-36 max-w-72 border-edge bg-sink"
         />
       </div>
-      <Button type="submit" size="sm" disabled={!valid(head) || !valid(base) || head === base || compare.isFetching}>
-        {compare.isFetching ? "Comparing…" : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
+      <Button type="submit" size="sm" disabled={!valid(head) || !valid(base) || head === base || compare.isFetching || refreshing}>
+        {compare.isFetching || refreshing ? "Comparing…" : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
       </Button>
     </form>
   );
@@ -150,9 +194,10 @@ export function BranchReviewScreen() {
           pull,
           files: compare.data?.files ?? [],
           mergeBase: compare.data?.mergeBase ?? "",
-          error: compare.error,
-          refresh: compare.refetch,
-          refreshing: compare.isFetching,
+          error: compare.data ? null : (refreshingThisComparison ? refreshError : null) ?? compare.error,
+          refresh,
+          refreshing: compare.isFetching || refreshing,
+          updateAvailable,
           back,
           comparisonForm,
         }}

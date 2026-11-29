@@ -9,6 +9,7 @@ import {
 
 import { Shell } from "@/app/shell";
 import { prefsStore } from "@/effect/services/Prefs";
+import { persistedStore } from "@/effect/store";
 import { APP_STORE } from "@/lib/edition";
 import { parsePrOrigin } from "@/lib/pr-navigation";
 import { InboxScreen } from "@/screens/inbox";
@@ -179,22 +180,45 @@ const routeTree = root.addChildren([
 export const isChatWindow =
   typeof window !== "undefined" && window.location.pathname.startsWith("/chat/");
 
-/** In-memory history: a desktop window has no address bar and no reload-to-restore. */
+function sessionRoute(href: unknown): string | null {
+  if (typeof href !== "string" || !href.startsWith("/") || /^[/][\\/]/.test(href)) return null;
+  const path = href.split(/[?#]/, 1)[0];
+  return path === "/first-run" || path.startsWith("/chat/") ? null : href;
+}
+
+const lastRoute = persistedStore<string | null>("reviewly.last-route", null, sessionRoute);
+const prefs = prefsStore.get();
+const explicitRoute = typeof window !== "undefined" && import.meta.env.DEV && window.location.pathname !== "/"
+  ? window.location.pathname + window.location.search + window.location.hash
+  : null;
+
+/** Keep the desktop's last route across launches while its navigation history stays in memory. */
 export const router = createRouter({
   routeTree,
   history: createMemoryHistory({
     initialEntries: [
       isChatWindow
         ? window.location.pathname
-        : import.meta.env.DEV && window.location.pathname !== "/"
-          ? window.location.pathname
-          : prefsStore.get().landing === "home"
-            ? "/"
-            : "/inbox",
+        : explicitRoute ?? (prefs.restoreSession ? lastRoute.get() : null) ??
+          (prefs.landing === "home" ? "/" : "/inbox"),
     ],
   }),
   defaultPreload: "intent",
 });
+
+if (!isChatWindow) {
+  router.subscribe("onResolved", ({ toLocation }) => {
+    const href = sessionRoute(toLocation.href);
+    if (href && prefsStore.get().restoreSession) lastRoute.set(href);
+  });
+  let restoring = prefs.restoreSession;
+  prefsStore.subscribe(() => {
+    const enabled = prefsStore.get().restoreSession;
+    if (restoring === enabled) return;
+    restoring = enabled;
+    lastRoute.set(enabled ? sessionRoute(router.state.location.href) : null);
+  });
+}
 
 if (import.meta.env.DEV) (window as unknown as { __router: typeof router }).__router = router;
 

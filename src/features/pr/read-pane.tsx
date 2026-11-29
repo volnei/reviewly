@@ -15,7 +15,7 @@ import {
 import { toast } from "@/app/toast";
 import { IconButton } from "@/components/icon-button";
 import { TabsPanel } from "@/components/ui/tabs";
-import type { FileFold } from "@/features/pr/review-state";
+import { type FileFold, getReview, type ReviewScroll, type ReviewView, updateReview } from "@/features/pr/review-state";
 import { useEffectQuery } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { githubWebUrl } from "@/effect/services/Auth";
@@ -77,7 +77,7 @@ export interface Since {
  * checks (one line, folded) → every file's diff with its threads under the
  * lines they are about. Nothing sits beside the code unless asked.
  */
-export type PrView = "overview" | "files" | "guided" | "discussion" | "commits" | "checks";
+export type PrView = ReviewView;
 
 export interface ReadNavigation {
   jumpToFile: (path: string, align?: "start" | "center") => void;
@@ -121,6 +121,8 @@ export function ReadPane({
   autoMarkViewedOnScroll,
   viewed,
   scrollRef,
+  restoreSession,
+  reviewReady,
   guided,
   showGuided,
   provider,
@@ -186,6 +188,8 @@ export function ReadPane({
   autoMarkViewedOnScroll: boolean;
   viewed: ReadonlySet<string>;
   scrollRef: React.RefObject<HTMLDivElement>;
+  restoreSession: boolean;
+  reviewReady: boolean;
   guided: Guided;
   /** The banner shows in Guided order, and whenever a plan already exists. */
   showGuided: boolean;
@@ -233,13 +237,51 @@ export function ReadPane({
   navigationRef: MutableRefObject<ReadNavigation | null>;
   onCurrentFile: (path: string | null) => void;
 }) {
-  const positions = useRef(new Map<string, number>());
+  const positions = useRef(new Map<string, ReviewScroll>());
   const comparisonKey = reviewKey ?? `${prRef.owner}/${prRef.repo}#${pull.number}`;
   const scrollKey = `${comparisonKey}:${view}`;
-  useLayoutEffect(() => {
-    const root = scrollRef.current;
-    if (root) root.scrollTop = positions.current.get(scrollKey) ?? 0;
-  }, [scrollKey, scrollRef]);
+  const viewportKey = localBranch ? `${scrollKey}:${pull.head.sha}:${pull.base.sha}` : scrollKey;
+  const restoredKey = useRef<string | null>(null);
+  const captureFrame = useRef<number>();
+  const storedPosition = () => {
+    const remembered = positions.current.get(scrollKey);
+    if (remembered || !restoreSession) return remembered;
+    const review = getReview(comparisonKey);
+    return review.scrollPositions?.[view] ??
+      ((view === "files" || view === "guided") && review.scrollTop != null
+        ? { top: review.scrollTop } : undefined);
+  };
+  const restoring = restoredKey.current !== viewportKey ? storedPosition() : undefined;
+  const pendingWrite = useRef<{ key: string; view: PrView; position: ReviewScroll } | null>(null);
+  const writeTimer = useRef<ReturnType<typeof setTimeout>>();
+  const flushPosition = useCallback(() => {
+    clearTimeout(writeTimer.current);
+    writeTimer.current = undefined;
+    const pending = pendingWrite.current;
+    pendingWrite.current = null;
+    if (!pending) return;
+    const { key, view, position } = pending;
+    updateReview(key, (review) => {
+      const previous = review.scrollPositions?.[view];
+      if (previous?.top === position.top && previous.file === position.file &&
+          previous.offset === position.offset) return review;
+      return { ...review, scrollPositions: { ...review.scrollPositions, [view]: position } };
+    });
+  }, []);
+  useEffect(() => {
+    window.addEventListener("pagehide", flushPosition);
+    return () => {
+      window.removeEventListener("pagehide", flushPosition);
+      if (captureFrame.current != null) cancelAnimationFrame(captureFrame.current);
+      flushPosition();
+    };
+  }, [flushPosition]);
+  useEffect(() => {
+    if (restoreSession) return;
+    clearTimeout(writeTimer.current);
+    writeTimer.current = undefined;
+    pendingWrite.current = null;
+  }, [restoreSession]);
   const steps = useMemo(() => guided.plan?.steps ?? [], [guided.plan]);
   const headerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -248,6 +290,7 @@ export function ReadPane({
     () => new Map(files.map((file, index) => [file.filename, index])),
     [files],
   );
+  const restoreIndex = restoring?.file == null ? undefined : fileIndex.get(restoring.file);
   const reasons = useMemo(
     () => files.map((file) => (hideNoise ? classify(file as unknown as PullFile) : null)),
     [files, hideNoise],
@@ -294,7 +337,11 @@ export function ReadPane({
     overscan: 2,
     scrollMargin: listOffset,
     rangeExtractor: (range) =>
-      [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),
+      [...new Set([
+        ...defaultRangeExtractor(range),
+        ...pinned,
+        ...(restoreIndex == null ? [] : [restoreIndex]),
+      ])].sort((a, b) => a - b),
     enabled: view === "files" || view === "guided",
   });
   const virtualItems = virtualizer.getVirtualItems();
@@ -329,6 +376,53 @@ export function ReadPane({
     if (list.parentElement) observer.observe(list.parentElement);
     return () => observer.disconnect();
   }, [scrollRef, view, files.length]);
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !reviewReady || restoredKey.current === viewportKey) return;
+    if (restoreIndex != null && !listOffset) return;
+    const frame = requestAnimationFrame(() => {
+      const file = restoreIndex == null ? null :
+        listRef.current?.querySelector<HTMLElement>(`[data-index="${restoreIndex}"]`);
+      restoredKey.current = viewportKey;
+      if (!file) {
+        root.scrollTop = restoring?.top ?? 0;
+        return;
+      }
+      const fileBounds = file.getBoundingClientRect();
+      const offset = Math.max(0, Math.min(restoring?.offset ?? 0, fileBounds.height - 1));
+      root.scrollTop += fileBounds.top - root.getBoundingClientRect().top + offset;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [listOffset, restoreIndex, restoring?.offset, restoring?.top, reviewReady, scrollRef, viewportKey]);
+
+  const rememberPosition = (root: HTMLDivElement) => {
+    if (restoredKey.current !== viewportKey) return;
+    const top = root.getBoundingClientRect().top;
+    let position: ReviewScroll = { top: root.scrollTop };
+    if (fileView) {
+      const list = listRef.current;
+      for (const item of list?.children ?? []) {
+        const bounds = item.getBoundingClientRect();
+        if (bounds.top > top || bounds.bottom <= top) continue;
+        const file = files[Number((item as HTMLElement).dataset.index)];
+        if (!file) continue;
+        position = { ...position, file: file.filename, offset: top - bounds.top };
+        break;
+      }
+      // A scroll can happen before the virtual list renders its new range.
+      // Keep the last file anchor rather than replacing it with an estimate.
+      if (!position.file && list) {
+        const bounds = list.getBoundingClientRect();
+        if (bounds.top <= top && top < bounds.bottom) return;
+      }
+    }
+    positions.current.set(scrollKey, position);
+    if (!restoreSession) return;
+    if (pendingWrite.current && (pendingWrite.current.key !== comparisonKey ||
+        pendingWrite.current.view !== view)) flushPosition();
+    pendingWrite.current = { key: comparisonKey, view, position };
+    writeTimer.current ??= setTimeout(flushPosition, 150);
+  };
   // Comments and reviews in one order, the one they happened in. A review
   // that only wrapped inline comments (no words, no decision) says nothing here.
   const timeline = useMemo(() => {
@@ -595,7 +689,15 @@ export function ReadPane({
       ) : null}
       <div
         ref={scrollRef}
-        onScroll={(e) => positions.current.set(scrollKey, e.currentTarget.scrollTop)}
+        onScroll={(event) => {
+          const root = event.currentTarget;
+          if (captureFrame.current != null) cancelAnimationFrame(captureFrame.current);
+          captureFrame.current = requestAnimationFrame(() => {
+            captureFrame.current = undefined;
+            rememberPosition(root);
+          });
+        }}
+        data-review-scroll
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-page scrollbar-thin"
       >
         <div ref={headerRef}>{header}</div>

@@ -372,9 +372,11 @@ export const LocalBranchReviewRefs = S.Struct({
 });
 export type LocalBranchReviewRefs = typeof LocalBranchReviewRefs.Type;
 
+export const LocalBranchRevision = S.Struct({ headSha: S.String, baseSha: S.String });
+export type LocalBranchRevision = typeof LocalBranchRevision.Type;
+
 export const LocalBranchReview = S.Struct({
-  headSha: S.String,
-  baseSha: S.String,
+  ...LocalBranchRevision.fields,
   mergeBase: S.String,
   files: S.Array(PullFile),
 });

@@ -113,6 +113,12 @@ export function formatInlineDrafts(drafts: ReadonlyArray<Draft>): string {
   }).join("\n\n");
 }
 
+/** Local review keys store the displayed base and head so that a restart can reopen the same diff. */
+export function savedBranchRevision(value: string | null): { head: string; base: string } | null {
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64}):([0-9a-f]{40}|[0-9a-f]{64})$/i.exec(value ?? "");
+  return match ? { base: match[1], head: match[2] } : null;
+}
+
 export function branchName(ref: string): string {
   return ref.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/[^/]+\//, "");
 }

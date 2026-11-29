@@ -31,7 +31,18 @@ const Draft = Schema.Struct({
 const FileFold = Schema.Struct({ open: Schema.Boolean, viewed: Schema.Boolean });
 export type FileFold = typeof FileFold.Type;
 
+const ReviewView = Schema.Literals(["overview", "files", "guided", "discussion", "commits", "checks"]);
+export type ReviewView = typeof ReviewView.Type;
+const ReviewScroll = Schema.Struct({
+  top: Schema.Number,
+  file: Schema.optionalKey(Schema.String),
+  offset: Schema.optionalKey(Schema.Number),
+});
+export type ReviewScroll = typeof ReviewScroll.Type;
+
 const PrReview = Schema.Struct({
+  activeView: Schema.optionalKey(ReviewView),
+  scrollPositions: Schema.optionalKey(Schema.Record(Schema.String, ReviewScroll)),
   headSha: Schema.NullOr(Schema.String),
   /** The head you read last time, while it differs from headSha: "since you last looked". */
   previousHead: Schema.NullOr(Schema.String),

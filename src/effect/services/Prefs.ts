@@ -84,6 +84,7 @@ export const Prefs = Schema.Struct({
   appIcon: Schema.Literals(["white", "black"]),
   /** The screen the window opens on. */
   landing: Schema.Literals(["inbox", "home"]),
+  restoreSession: Schema.Boolean,
   /** The editor you opened last; the one the menu offers first. */
   editorTarget: Schema.String,
   localRepos: Schema.Array(Schema.String),
@@ -155,6 +156,7 @@ const defaultPrefs: Prefs = {
   actionsReruns: false,
   appIcon: "white",
   landing: "inbox",
+  restoreSession: true,
   editorTarget: "",
   localRepos: [],
   mainNavigationHidden: false,

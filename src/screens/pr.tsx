@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Effect } from "effect";
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpenCheck,
   ChevronDown,
@@ -119,6 +120,7 @@ interface LocalComparison {
   error: unknown;
   refresh: () => Promise<unknown>;
   refreshing: boolean;
+  updateAvailable: boolean;
   back: () => Promise<void>;
   comparisonForm: ReactNode;
 }
@@ -181,12 +183,22 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   }, [navigate, id, origin, originMeta.to, branch?.back]);
 
   // the reviewer's own state on this page
-  const [view, setView] = useState<PrView>(branch ? "files" : "overview");
-  const [split, setSplit] = useState(prefs.splitDiff);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each new PR starts on its overview
+  const initialView = () => {
+    const savedView = prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined;
+    return savedView ?? (branch ? "files" : "overview");
+  };
+  const [view, selectView] = useState<PrView>(initialView);
   useEffect(() => {
-    setView(branch ? "files" : "overview");
+    const savedView = prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined;
+    selectView(savedView ?? (branch ? "files" : "overview"));
+  }, [prKey, branch?.key]);
+  const setView = useCallback((next: PrView) => {
+    selectView(next);
+    if (prefsStore.get().restoreSession) {
+      updateReview(prKey, (review) => review.activeView === next ? review : { ...review, activeView: next });
+    }
   }, [prKey]);
+  const [split, setSplit] = useState(prefs.splitDiff);
   const [filesHidden, setFilesHidden] = useState(false);
   const [find, setFind] = useState(false);
   // Column widths: live while dragging, kept in Settings when let go.
@@ -401,23 +413,6 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     guidedStart,
   ]);
 
-  // Where you were in each PR, for ] and [ and for coming back — kept on the machine too.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (view !== "files" && view !== "guided") return;
-    return () => {
-      if (!el) return;
-      prScroll.set(prKey, el.scrollTop);
-      const top = Math.round(el.scrollTop);
-      updateReview(prKey, (r) => (r.scrollTop === top ? r : { ...r, scrollTop: top }));
-    };
-  }, [prKey, view]);
-  const loaded = !!pull && files.length > 0;
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !loaded || (view !== "files" && view !== "guided")) return;
-    el.scrollTop = prScroll.get(prKey) ?? getReview(prKey).scrollTop ?? 0;
-  }, [prKey, loaded, view]);
   // The Turborepo in your clone: what this PR touches, and what leans on it.
   const workspace = useWorkspace(clone);
   const reach = useMemo(() => {
@@ -1831,6 +1826,21 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </TabsTab>
         </> : null}
       </TabsList>
+      {branch?.updateAvailable ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-[12.5px] text-ink">
+          <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
+          <p role="status" className="flex-1">This comparison has branch updates.</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={branch.refreshing}
+            onClick={() => void branch.refresh()}
+          >
+            {branch.refreshing ? "Refreshing…" : "Refresh review"}
+          </Button>
+        </div>
+      ) : null}
       {placement ? (
         <div role="status" className="flex items-center gap-3 border-b border-edge px-8 py-2 text-[13px] text-ink">
           Use the plus button on a diff line to place the draft.
@@ -1968,6 +1978,8 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             autoMarkViewedOnScroll={prefs.autoMarkViewedOnScroll}
             viewed={viewed}
             scrollRef={scrollRef}
+            restoreSession={prefs.restoreSession}
+            reviewReady={!!branch || !!pr.files.data || pr.files.isError}
             guided={guided}
             showGuided={view === "guided"}
             provider={prefs.ai.provider}
@@ -2067,7 +2079,6 @@ interface Target {
   readonly index?: number;
 }
 
-const prScroll = new Map<string, number>();
 /** Leave reading context above a review target. */
 const LAND = 120;
 

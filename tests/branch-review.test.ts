@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates } from "@/features/pr/branch-review";
+import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates, savedBranchRevision } from "@/features/pr/branch-review";
+import { decodePrefs } from "@/effect/services/Prefs";
 import type { PullFile } from "@/effect/schema";
 import type { Draft } from "@/features/pr/thread";
 import { getReview, pullReviewKey, reviewStore, transferBranchReview, updateReview } from "@/features/pr/review-state";
@@ -168,4 +169,17 @@ test("matches PR titles to branch names in the correct remote, including closed 
   expect(titles.get(refs[1])).toEqual(["Restore after interruption"]);
   expect(titles.get(refs[2])).toEqual(["Add receipts to the log"]);
   expect(titles.has(refs[3])).toBe(false);
+});
+
+test("restores session by default and honors an explicit opt-out", () => {
+  expect(decodePrefs({ landing: "home" }).restoreSession).toBe(true);
+  expect(decodePrefs({ restoreSession: false }).restoreSession).toBe(false);
+});
+
+test("restores the exact saved branch revision using full commit IDs", () => {
+  const base = "b".repeat(40);
+  const head = "a".repeat(40);
+  expect(savedBranchRevision(`${base}:${head}`)).toEqual({ base, head });
+  expect(savedBranchRevision("refs/heads/main:refs/heads/topic")).toBeNull();
+  expect(savedBranchRevision(head)).toBeNull();
 });

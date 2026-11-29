@@ -1876,32 +1876,51 @@ pub struct BranchReview {
     files: Vec<crate::clients::github::PullFile>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchReviewRevision {
+    head_sha: String,
+    base_sha: String,
+}
+
+fn is_commit_id(value: &str) -> bool {
+    [40, 64].contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+async fn resolve_review_revision(path: &str, value: &str) -> AppResult<String> {
+    if value.starts_with("refs/heads/") || value.starts_with("refs/remotes/") {
+        git(path, &["check-ref-format", value]).await?;
+    } else if !is_commit_id(value) {
+        return Err(AppError::Other("Choose a branch ref or commit ID".into()));
+    }
+    git(
+        path,
+        &["rev-parse", "--verify", "--end-of-options", &format!("{value}^{{commit}}")],
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn git_branch_review_revision(
+    path: String,
+    head: String,
+    base: String,
+) -> AppResult<BranchReviewRevision> {
+    let (head_sha, base_sha) = tokio::try_join!(
+        resolve_review_revision(&path, &head),
+        resolve_review_revision(&path, &base)
+    )?;
+    Ok(BranchReviewRevision { head_sha, base_sha })
+}
+
 #[tauri::command]
 pub async fn git_branch_review(
     path: String,
     head: String,
     base: String,
 ) -> AppResult<BranchReview> {
-    let resolve = |r: String| {
-        let path = path.as_str();
-        async move {
-            if !r.starts_with("refs/heads/") && !r.starts_with("refs/remotes/") {
-                return Err(AppError::Other("Choose a branch ref".into()));
-            }
-            git(path, &["check-ref-format", &r]).await?;
-            git(
-                path,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--end-of-options",
-                    &format!("{r}^{{commit}}"),
-                ],
-            )
-            .await
-        }
-    };
-    let (head_sha, base_sha) = tokio::try_join!(resolve(head), resolve(base))?;
+    let BranchReviewRevision { head_sha, base_sha } =
+        git_branch_review_revision(path.clone(), head, base).await?;
     let merge_base = git(&path, &["merge-base", &base_sha, &head_sha]).await?;
     let bytes = run_git_stdout(
         &path,
@@ -2004,7 +2023,7 @@ fn parse_branch_review_diff(output: &str) -> AppResult<Vec<crate::clients::githu
 
 #[tauri::command]
 pub async fn git_branch_review_file(path: String, head: String, file: String) -> AppResult<String> {
-    if ![40, 64].contains(&head.len()) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_commit_id(&head) {
         return Err(AppError::Other("Expected a commit ID".into()));
     }
     let object = format!("{head}:{file}");
@@ -2088,7 +2107,7 @@ mod branch_review_tests {
         assert_eq!(moved.status, "renamed");
         assert_eq!(moved.previous_filename.as_deref(), Some("old name.txt"));
         assert!(moved.patch.as_deref().unwrap().contains("+after  \n"));
-        let blob = git_branch_review_file(path.into(), comparison.head_sha, moved.filename.clone())
+        let blob = git_branch_review_file(path.into(), comparison.head_sha.clone(), moved.filename.clone())
             .await
             .unwrap();
         assert!(blob.starts_with("after  \n"));
@@ -2101,6 +2120,26 @@ mod branch_review_tests {
             std::fs::read_to_string(dir.join("old name.txt")).unwrap(),
             "dirty\n"
         );
+        git(
+            path,
+            &["update-ref", "refs/heads/unpublished/topic", &merge_base],
+        )
+        .await
+        .unwrap();
+        let live = git_branch_review_revision(
+            path.into(),
+            "refs/heads/unpublished/topic".into(),
+            "refs/heads/main".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(live.head_sha, merge_base);
+        assert_ne!(live.head_sha, comparison.head_sha);
+        assert_eq!(live.base_sha, comparison.base_sha);
+        let saved = git_branch_review(path.into(), comparison.head_sha, comparison.base_sha)
+            .await
+            .unwrap();
+        assert_eq!(saved.files[1].patch, moved.patch);
         assert!(
             git_branch_review(path.into(), "--help".into(), "refs/heads/main".into())
                 .await

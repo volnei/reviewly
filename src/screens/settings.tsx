@@ -215,7 +215,13 @@ export function SettingsScreen() {
               </div>
             </header>
             <Section title="Behaviour">
-              <Field label="Open on" hint="The screen the window starts on.">
+              <Toggle
+                label="Restore previous session"
+                hint="Reopen the last screen and return to where you were reading in a review."
+                checked={prefs.restoreSession}
+                onChange={(value) => set("restoreSession", value)}
+              />
+              <Field label="Open on" hint="The startup screen when there is no session to restore.">
                 <Choice
                   inline
                   value={prefs.landing}

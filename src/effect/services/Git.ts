@@ -54,6 +54,7 @@ export class Git extends Context.Service<
     /** Proves a PR sequence inside a disposable detached worktree. */
     readonly mergeLab: (path: string, prs: ReadonlyArray<number>) => Fx<S.MergeLabResult>;
     readonly branchReviewRefs: (path: string) => Fx<S.LocalBranchReviewRefs>;
+    readonly branchReviewRevision: (path: string, head: string, base: string) => Fx<S.LocalBranchRevision>;
     readonly branchReview: (path: string, head: string, base: string) => Fx<S.LocalBranchReview>;
     readonly branchReviewFile: (path: string, head: string, file: string) => Fx<string>;
     readonly branchChanges: (path: string) => Fx<S.BranchChanges>;
@@ -171,6 +172,7 @@ export const GitLive = Layer.effect(
         t.invoke("git_create_worktree", { path, branch }, Schema.String),
       mergeLab: (path, prs) => t.invoke("git_merge_lab", { path, prs }, S.MergeLabResult),
       branchReviewRefs: (path) => t.invoke("git_branch_review_refs", { path }, S.LocalBranchReviewRefs),
+      branchReviewRevision: (path, head, base) => t.invoke("git_branch_review_revision", { path, head, base }, S.LocalBranchRevision),
       branchReview: (path, head, base) => t.invoke("git_branch_review", { path, head, base }, S.LocalBranchReview),
       branchReviewFile: (path, head, file) => t.invoke("git_branch_review_file", { path, head, file }, Schema.String),
       branchChanges: (path) => t.invoke("git_branch_changes", { path }, S.BranchChanges),
