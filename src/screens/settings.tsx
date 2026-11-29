@@ -451,6 +451,12 @@ export function SettingsScreen() {
                 onChange={(v) => set("threadsBeside", v)}
               />
               <Toggle
+                label="Mark files Viewed as you scroll"
+                hint="Mark a file Viewed when you scroll through its diff."
+                checked={prefs.autoMarkViewedOnScroll}
+                onChange={(value) => set("autoMarkViewedOnScroll", value)}
+              />
+              <Toggle
                 label="Hide whitespace-only changes"
                 hint="A reindent reads as unchanged. The diff says so where it folded one."
                 checked={prefs.hideWhitespace}

@@ -116,6 +116,7 @@ export function ReadPane({
   onComment,
   onClosePull,
   onViewedChange,
+  autoMarkViewedOnScroll,
   viewed,
   scrollRef,
   guided,
@@ -179,6 +180,7 @@ export function ReadPane({
   onComment: (body: string) => Promise<void>;
   onClosePull?: () => void | Promise<void>;
   onViewedChange: (path: string, viewed: boolean) => void;
+  autoMarkViewedOnScroll: boolean;
   viewed: ReadonlySet<string>;
   scrollRef: React.RefObject<HTMLDivElement>;
   guided: Guided;
@@ -506,6 +508,36 @@ export function ReadPane({
     requestAnimationFrame(() => reveal(path, side, line, "center"));
   };
   const jumpToLine = (path: string, line: number) => jumpToSide(path, "R", line);
+
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !fileView || !autoMarkViewedOnScroll) return;
+
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const top = root.scrollTop + 8;
+        const bottom = top + root.clientHeight;
+        for (const item of virtualizer.getVirtualItems()) {
+          const path = files[item.index]?.filename;
+          if (path && item.start < top && item.end <= bottom &&
+              !viewed.has(path) && composing?.path !== path && isFileOpen(item.index)) {
+            // Leave the diff open in this session so scrolling does not jump.
+            setFileOpen(path, true, true);
+            onViewedChange(path, true);
+          }
+        }
+      });
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      root.removeEventListener("scroll", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [autoMarkViewedOnScroll, composing?.path, fileView, files, isFileOpen,
+      onViewedChange, scrollRef, setFileOpen, viewed, virtualizer]);
 
   const jumpToHit = useCallback(
     (hit: DiffHit) => reveal(hit.path, hit.side, hit.line, "center"),

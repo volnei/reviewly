@@ -1956,6 +1956,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             tourOn={view === "guided" && !!guided.plan}
             onLeaveTour={leaveTour}
             onViewedChange={setViewed}
+            autoMarkViewedOnScroll={prefs.autoMarkViewedOnScroll}
             viewed={viewed}
             scrollRef={scrollRef}
             guided={guided}

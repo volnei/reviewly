@@ -44,6 +44,7 @@ export const Prefs = Schema.Struct({
   /** item ids of reviews sent today, for the streak. */
   reviewed: Schema.Array(Schema.String),
   splitDiff: Schema.Boolean,
+  autoMarkViewedOnScroll: Schema.Boolean,
   threadsBeside: Schema.Boolean,
   filesOrder: Schema.Literals(["path", "layer", "guided"]),
   /** A file counts as read once its end has been on screen. */
@@ -126,6 +127,7 @@ const defaultPrefs: Prefs = {
   done: [],
   reviewed: [],
   splitDiff: false,
+  autoMarkViewedOnScroll: false,
   threadsBeside: false,
   filesOrder: "path",
   hideWhitespace: false,
