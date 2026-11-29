@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
-import { CloudOff, Download, LoaderCircle, Maximize, Palette, PanelLeft } from "lucide-react";
-import { useEffect, type MouseEvent } from "react";
+import { Check, CloudOff, Download, LoaderCircle, Maximize, Palette, PanelLeft, Settings2 } from "lucide-react";
+import { type MouseEvent, useEffect, useState } from "react";
 
 import { REVIEW_THEMES } from "@/app/appearance";
 import { useOnline } from "@/app/online";
@@ -9,8 +9,8 @@ import { useTitleSlotValue } from "@/app/title-slot";
 import { downloadAvailableUpdate, useUpdaterState } from "@/app/updater";
 import { WorkspacePicker } from "@/app/workspace-picker";
 import { IconButton } from "@/components/icon-button";
-import { Button } from "@/components/ui/button";
-import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { prefsStore, usePrefs } from "@/effect/services/Prefs";
 import { isNative } from "@/effect/Tauri";
 import { useAiActivity } from "@/features/pr/ai";
@@ -50,6 +50,7 @@ export function TitleBar({
 }) {
   const { node } = useTitleSlotValue();
   const appearance = usePrefs((p) => p.appearance);
+  const [themeOpen, setThemeOpen] = useState(false);
   const online = useOnline();
   const navigate = useNavigate();
   const activities = useAiActivity();
@@ -184,28 +185,49 @@ export function TitleBar({
           Offline
         </span>
       ) : null}
-      <Menu>
-        <MenuTrigger
-          render={<Button variant="ghost" size="icon-sm" type="button" />}
+      <Popover open={themeOpen} onOpenChange={setThemeOpen}>
+        <PopoverTrigger
+          type="button"
           aria-label="Change theme"
           title="Change theme"
-          className="mr-2 size-7 shrink-0 text-ink-2 hover:bg-raise hover:text-ink"
+          onMouseDown={(event) => event.stopPropagation()}
+          className={buttonVariants({
+            variant: "ghost",
+            size: "icon-sm",
+            className: "mr-2 shrink-0 text-ink-2 hover:bg-raise hover:text-ink",
+          })}
         >
           <Palette className="size-4" aria-hidden="true" />
-        </MenuTrigger>
-        <MenuPopup align="end" aria-label="Theme">
+        </PopoverTrigger>
+        <PopoverPopup align="end" aria-label="Theme" className="w-40 [&_[data-slot=popover-viewport]]:p-1">
           {REVIEW_THEMES.map(({ value, label }) => (
-            <MenuCheckboxItem
+            <Button
               key={value}
-              checked={appearance === value}
-              closeOnClick
-              onClick={() => prefsStore.update((prefs) => ({ ...prefs, appearance: value }))}
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-pressed={appearance === value}
+              className="flex w-full justify-between"
+              onClick={() => {
+                prefsStore.update((prefs) => ({ ...prefs, appearance: value }));
+                setThemeOpen(false);
+              }}
             >
               {label}
-            </MenuCheckboxItem>
+              {appearance === value ? <Check className="size-3.5" aria-hidden="true" /> : null}
+            </Button>
           ))}
-        </MenuPopup>
-      </Menu>
+        </PopoverPopup>
+      </Popover>
+      {onToggleMainNavigation ? (
+        <IconButton
+          label="Open settings"
+          onClick={() => void navigate({ to: "/settings" })}
+          className="mr-2 shrink-0"
+        >
+          <Settings2 className="size-4" aria-hidden="true" />
+        </IconButton>
+      ) : null}
       {native ? (
         <IconButton
           label="Toggle fullscreen (F11)"
