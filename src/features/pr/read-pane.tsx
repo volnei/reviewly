@@ -299,10 +299,12 @@ export function ReadPane({
   const isFileOpen = useCallback(
     (index: number) => {
       const file = files[index];
+      const deleted = file.status === "removed";
+      if (deleted && !file.patch) return false;
       const isViewed = viewed.has(file.filename);
       const override = fileFolds?.[file.filename];
       if (override?.viewed === isViewed) return override.open;
-      return !isViewed && !reasons[index] && !shouldFoldLargeDiff(file);
+      return !deleted && !isViewed && !reasons[index] && !shouldFoldLargeDiff(file);
     },
     [fileFolds, files, reasons, viewed],
   );
@@ -546,7 +548,7 @@ export function ReadPane({
     if (index == null) return;
     const mark = !viewed.has(path);
     if (mark && composing?.path === path) return;
-    setFileOpen(path, !mark, mark);
+    setFileOpen(path, !mark && files[index].status !== "removed", mark);
     if (mark) {
       const next = files.find((file, i) => i > index && !viewed.has(file.filename));
       requestAnimationFrame(() => reveal(next?.filename ?? path));
@@ -668,15 +670,17 @@ export function ReadPane({
           aria-label="Current file"
           className="flex h-9 shrink-0 items-center gap-3 border-b border-hair bg-desk px-4"
         >
-          <FileCollapseToggle
-            open={isFileOpen(currentIndex)}
-            disabled={composing?.path === currentPath}
-            onToggle={() => {
-              const open = !isFileOpen(currentIndex);
-              setFileOpen(currentPath, open);
-              if (!open) requestAnimationFrame(() => reveal(currentPath));
-            }}
-          />
+          {files[currentIndex].status !== "removed" || files[currentIndex].patch ? (
+            <FileCollapseToggle
+              open={isFileOpen(currentIndex)}
+              disabled={composing?.path === currentPath}
+              onToggle={() => {
+                const open = !isFileOpen(currentIndex);
+                setFileOpen(currentPath, open);
+                if (!open) requestAnimationFrame(() => reveal(currentPath));
+              }}
+            />
+          ) : null}
           <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={currentPath}>
             {currentPath}
           </span>
@@ -1113,8 +1117,9 @@ function FileSection({
   onOpenChange: (open: boolean) => void;
   onToggleViewed: () => void;
 }) {
+  const deleted = f.status === "removed";
   const permalink = githubWebUrl(
-    `${ctx.prRef.owner}/${ctx.prRef.repo}/blob/${ctx.headSha}/${f.filename}`,
+    `${ctx.prRef.owner}/${ctx.prRef.repo}/blob/${deleted ? ctx.baseSha : ctx.headSha}/${f.filename}`,
   );
   const copy = (text: string, said: string) =>
     navigator.clipboard
@@ -1232,11 +1237,13 @@ function FileSection({
       className="min-w-0 border-t border-hair pt-1"
     >
       <header className="group/file flex h-9 items-center gap-3 bg-page px-1">
-        <FileCollapseToggle
-          open={open}
-          disabled={ctx.composing?.path === f.filename}
-          onToggle={() => onOpenChange(!open)}
-        />
+        {!deleted || f.patch ? (
+          <FileCollapseToggle
+            open={open}
+            disabled={ctx.composing?.path === f.filename}
+            onToggle={() => onOpenChange(!open)}
+          />
+        ) : null}
         <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink">{f.filename}</span>
         {f.previous_filename ? (
           <span className="mono truncate text-[11px] text-ink-3">was {f.previous_filename}</span>
@@ -1268,7 +1275,9 @@ function FileSection({
         </span>
         <ViewedToggle viewed={read} disabled={!read && ctx.composing?.path === f.filename} onToggle={onToggleViewed} />
       </header>
-      {open ? (
+      {deleted && (!open || !f.patch) ? (
+        <p className="px-3 py-2 text-[12.5px] text-ink-3">This file was deleted.</p>
+      ) : open ? (
         <Diff
           filename={f.filename}
           patch={f.patch}
@@ -1302,7 +1311,7 @@ function FileSection({
             ctx.setComposing({ path: f.filename, side, line, startLine: o?.start });
           }}
           fullText={fullText}
-          onNeedFullText={() => setWantFull(true)}
+          onNeedFullText={deleted ? undefined : () => setWantFull(true)}
           aside={
             ctx.clone
               ? (hunk) => (
