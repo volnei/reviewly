@@ -20,6 +20,7 @@ test("does not open a tab for branch setup, an invalid comparison or an unrelate
   expect(reviewTabFromHref(`/local/${repository}/review`)).toBeNull();
   expect(reviewTabFromHref(comparison("refs/heads/main", "refs/heads/main"))).toBeNull();
   expect(reviewTabFromHref("//example.org/pr/Org/project/20")).toBeNull();
+  expect(reviewTabFromHref("/\n/example.org/pr/Org/project/20")).toBeNull();
   expect(reviewTabFromHref("/settings")).toBeNull();
 });
 

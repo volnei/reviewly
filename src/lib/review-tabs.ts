@@ -10,12 +10,13 @@ export interface ReviewTab {
 
 /** Only a PR or a branch comparison with both refs can be an open review. */
 export function reviewTabFromHref(value: unknown): ReviewTab | null {
-  if (typeof value !== "string" || !value.startsWith("/") || /^[/][\\/]/.test(value)) return null;
-  const url = new URL(value, "https://reviewly.invalid");
-  const branch = /^\/local\/([\w-]+)\/review\/?$/.exec(url.pathname);
+  if (typeof value !== "string") return null;
+  const [path, query] = value.split("#", 1)[0].split("?", 2);
+  const branch = /^\/local\/([\w-]+)\/review\/?$/.exec(path);
   if (branch) {
-    const head = url.searchParams.get("head");
-    const base = url.searchParams.get("base");
+    const params = new URLSearchParams(query);
+    const head = params.get("head");
+    const base = params.get("base");
     const branchRef = (ref: string | null): ref is string =>
       !!ref && /^refs\/(heads|remotes)\/.+/.test(ref);
     if (!branchRef(head) || !branchRef(base) || head === base) return null;
@@ -29,7 +30,7 @@ export function reviewTabFromHref(value: unknown): ReviewTab | null {
       localId: branch[1],
     };
   }
-  const pull = /^\/pr\/([\w.-]+)\/([\w.-]+)\/([1-9]\d*)\/?$/.exec(url.pathname);
+  const pull = /^\/pr\/([\w.-]+)\/([\w.-]+)\/([1-9]\d*)\/?$/.exec(path);
   if (!pull) return null;
   const label = `${pull[1]}/${pull[2]} #${pull[3]}`;
   return { key: pull[0].replace(/\/$/, "").toLowerCase(), href: value, label, title: label };
