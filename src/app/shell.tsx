@@ -13,6 +13,7 @@ import { overlays, useOverlays } from "@/app/overlays";
 import { Palette } from "@/app/palette";
 import { usePrSync } from "@/app/pr-sync";
 import { Rail } from "@/app/rail";
+import { ReviewTabs } from "@/app/review-tabs";
 import { isChatWindow, VIEW_PATHS } from "@/app/router";
 import { settingsCategoryStore } from "@/app/settings-navigation";
 import { useTeamsPlan } from "@/app/teams-billing";
@@ -165,6 +166,7 @@ function MainShell() {
                   }))
             }
           />
+          {!firstRun ? <ReviewTabs href={href} onSelect={() => setSettingsOrigin(null)} /> : null}
           <div className="app-workspace flex min-h-0 flex-1">
             {!firstRun && !mainNavigationHidden ? <Rail /> : null}
             <main

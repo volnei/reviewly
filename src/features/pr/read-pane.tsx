@@ -78,6 +78,7 @@ export interface Since {
  * lines they are about. Nothing sits beside the code unless asked.
  */
 export type PrView = ReviewView;
+const scrollPositionsInSession = new Map<string, ReviewScroll>();
 
 export interface ReadNavigation {
   jumpToFile: (path: string, align?: "start" | "center") => void;
@@ -237,14 +238,13 @@ export function ReadPane({
   navigationRef: MutableRefObject<ReadNavigation | null>;
   onCurrentFile: (path: string | null) => void;
 }) {
-  const positions = useRef(new Map<string, ReviewScroll>());
   const comparisonKey = reviewKey ?? `${prRef.owner}/${prRef.repo}#${pull.number}`;
   const scrollKey = `${comparisonKey}:${view}`;
   const viewportKey = localBranch ? `${scrollKey}:${pull.head.sha}:${pull.base.sha}` : scrollKey;
   const restoredKey = useRef<string | null>(null);
   const captureFrame = useRef<number>();
   const storedPosition = () => {
-    const remembered = positions.current.get(scrollKey);
+    const remembered = scrollPositionsInSession.get(scrollKey);
     if (remembered || !restoreSession) return remembered;
     const review = getReview(comparisonKey);
     return review.scrollPositions?.[view] ??
@@ -418,7 +418,7 @@ export function ReadPane({
         if (bounds.top <= top && top < bounds.bottom) return;
       }
     }
-    positions.current.set(scrollKey, position);
+    scrollPositionsInSession.set(scrollKey, position);
     if (!restoreSession) return;
     if (pendingWrite.current && (pendingWrite.current.key !== comparisonKey ||
         pendingWrite.current.view !== view)) flushPosition();

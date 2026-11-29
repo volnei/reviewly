@@ -89,6 +89,8 @@ import { safeOpenUrl } from "@/lib/ui";
  * one verdict line, then the files column and one continuous read. The model
  * sits behind two doors: Guided order, and the Ask panel.
  */
+const viewsInSession = new Map<string, PrView>();
+
 export function PrScreen() {
   const params = useParams({ strict: false }) as {
     owner: string;
@@ -105,7 +107,8 @@ export function PrScreen() {
   );
   const search = useSearch({ strict: false }) as { from?: PrOrigin };
   const auth = useAuth();
-  return <ReviewWorkspace key={auth.loading ? "auth-loading" : auth.host} prRef={ref} origin={search.from} />;
+  const key = pullReviewKey(auth.loading ? "" : auth.host, `${ref.owner}/${ref.repo}`, ref.number);
+  return <ReviewWorkspace key={key} prRef={ref} origin={search.from} />;
 }
 
 interface LocalComparison {
@@ -184,16 +187,17 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
 
   // the reviewer's own state on this page
   const initialView = () => {
-    const savedView = prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined;
+    const savedView = viewsInSession.get(prKey) ?? (prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined);
     return savedView ?? (branch ? "files" : "overview");
   };
   const [view, selectView] = useState<PrView>(initialView);
   useEffect(() => {
-    const savedView = prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined;
+    const savedView = viewsInSession.get(prKey) ?? (prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined);
     selectView(savedView ?? (branch ? "files" : "overview"));
   }, [prKey, branch?.key]);
   const setView = useCallback((next: PrView) => {
     selectView(next);
+    viewsInSession.set(prKey, next);
     if (prefsStore.get().restoreSession) {
       updateReview(prKey, (review) => review.activeView === next ? review : { ...review, activeView: next });
     }
