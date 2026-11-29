@@ -138,6 +138,10 @@ const CATEGORIES = [
 /** Categorized preferences, with Coss controls and immediate updates. */
 export function SettingsScreen() {
   useTitleSlot(<span className="text-[13px] text-ink-2">Settings</span>, "page");
+  return <SettingsContent />;
+}
+
+export function SettingsContent() {
   const category = useSettingsCategory();
   const qc = useQueryClient();
   const prefs = usePrefs();

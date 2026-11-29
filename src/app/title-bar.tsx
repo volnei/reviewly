@@ -44,9 +44,13 @@ async function toggleFullscreen() {
 export function TitleBar({
   mainNavigationHidden,
   onToggleMainNavigation,
+  settingsActive = false,
+  onToggleSettings,
 }: {
   mainNavigationHidden: boolean;
   onToggleMainNavigation?: () => void;
+  settingsActive?: boolean;
+  onToggleSettings?: () => void;
 }) {
   const { node } = useTitleSlotValue();
   const appearance = usePrefs((p) => p.appearance);
@@ -114,7 +118,9 @@ export function TitleBar({
         </span>
       ) : null}
       <WorkspacePicker />
-      <div className="ml-3 flex min-w-0 flex-1 items-center gap-2 pr-3">{node}</div>
+      <div className="ml-3 flex min-w-0 flex-1 items-center gap-2 pr-3">
+        {settingsActive ? <span className="text-[13px] text-ink-2">Settings</span> : node}
+      </div>
       {currentActivity ? (
         currentActivity.returnTo ? (
           <button
@@ -219,10 +225,11 @@ export function TitleBar({
           ))}
         </PopoverPopup>
       </Popover>
-      {onToggleMainNavigation ? (
+      {onToggleSettings ? (
         <IconButton
-          label="Open settings"
-          onClick={() => void navigate({ to: "/settings" })}
+          label={settingsActive ? "Close settings" : "Open settings"}
+          pressed={settingsActive}
+          onClick={onToggleSettings}
           className="mr-2 shrink-0"
         >
           <Settings2 className="size-4" aria-hidden="true" />
