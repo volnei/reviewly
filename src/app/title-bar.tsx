@@ -1,13 +1,17 @@
 import { useNavigate } from "@tanstack/react-router";
-import { CloudOff, Download, LoaderCircle, Maximize, PanelLeft } from "lucide-react";
+import { CloudOff, Download, LoaderCircle, Maximize, Palette, PanelLeft } from "lucide-react";
 import { useEffect, type MouseEvent } from "react";
 
+import { REVIEW_THEMES } from "@/app/appearance";
 import { useOnline } from "@/app/online";
 import { useTeamsPlan } from "@/app/teams-billing";
 import { useTitleSlotValue } from "@/app/title-slot";
 import { downloadAvailableUpdate, useUpdaterState } from "@/app/updater";
 import { WorkspacePicker } from "@/app/workspace-picker";
 import { IconButton } from "@/components/icon-button";
+import { Button } from "@/components/ui/button";
+import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import { prefsStore, usePrefs } from "@/effect/services/Prefs";
 import { isNative } from "@/effect/Tauri";
 import { useAiActivity } from "@/features/pr/ai";
 import { cn } from "@/lib/utils";
@@ -45,6 +49,7 @@ export function TitleBar({
   onToggleMainNavigation?: () => void;
 }) {
   const { node } = useTitleSlotValue();
+  const appearance = usePrefs((p) => p.appearance);
   const online = useOnline();
   const navigate = useNavigate();
   const activities = useAiActivity();
@@ -179,6 +184,28 @@ export function TitleBar({
           Offline
         </span>
       ) : null}
+      <Menu>
+        <MenuTrigger
+          render={<Button variant="ghost" size="icon-sm" type="button" />}
+          aria-label="Change theme"
+          title="Change theme"
+          className="mr-2 size-7 shrink-0 text-ink-2 hover:bg-raise hover:text-ink"
+        >
+          <Palette className="size-4" aria-hidden="true" />
+        </MenuTrigger>
+        <MenuPopup align="end" aria-label="Theme">
+          {REVIEW_THEMES.map(({ value, label }) => (
+            <MenuCheckboxItem
+              key={value}
+              checked={appearance === value}
+              closeOnClick
+              onClick={() => prefsStore.update((prefs) => ({ ...prefs, appearance: value }))}
+            >
+              {label}
+            </MenuCheckboxItem>
+          ))}
+        </MenuPopup>
+      </Menu>
       {native ? (
         <IconButton
           label="Toggle fullscreen (F11)"

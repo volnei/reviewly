@@ -3,9 +3,15 @@ import { useEffect } from "react";
 
 import { run } from "@/effect/runtime";
 import { AppSettings } from "@/effect/services/AppSettings";
-import { prefsStore, usePrefs } from "@/effect/services/Prefs";
+import { type Prefs, prefsStore, usePrefs } from "@/effect/services/Prefs";
 import { isNative } from "@/effect/Tauri";
 import { diffAppearanceTokens } from "@/lib/diff-appearance";
+
+export const REVIEW_THEMES = [
+  { value: "oled", label: "OLED Black" },
+  { value: "darcula", label: "Darcula" },
+  { value: "light", label: "Light" },
+] as const satisfies ReadonlyArray<{ value: Prefs["appearance"]; label: string }>;
 
 /**
  * Settings → Appearance, applied: the theme on <html> (`data-theme` for our

@@ -23,6 +23,26 @@
   --tray-shadow: rgb(39 31 27 / 20%);
 }
 
+:root[data-theme="oled"] {
+  --tray-panel: #080808;
+  --tray-border: #333;
+  --tray-ink: #ededed;
+  --tray-ink-2: #bdbdbd;
+  --tray-ink-3: #999;
+  --tray-hover: #202020;
+  --tray-divider: #262626;
+}
+
+:root[data-theme="darcula"] {
+  --tray-panel: #2b2b2b;
+  --tray-border: #505356;
+  --tray-ink: #dbdde0;
+  --tray-ink-2: #c2c6cb;
+  --tray-ink-3: #a6abb0;
+  --tray-hover: #464a4c;
+  --tray-divider: #414346;
+}
+
 :root[data-theme="sunset"] {
   --tray-panel: #1d1514;
   --tray-border: rgba(255, 222, 204, 0.14);

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { REVIEW_THEMES } from "@/app/appearance";
 import { settingsCategoryStore, useSettingsCategory } from "@/app/settings-navigation";
 import { type TeamsBillingAccount, useTeamsBilling, useTeamsPlan } from "@/app/teams-billing";
 import { useTitleSlot } from "@/app/title-slot";
@@ -296,7 +297,7 @@ export function SettingsScreen() {
                   onChange={(v) => set("appearance", v)}
                   options={[
                     { value: "dark", label: "Dark" },
-                    { value: "light", label: "Light" },
+                    ...REVIEW_THEMES,
                     { value: "system", label: "System" },
                     { value: "sunset", label: "Sunset" },
                     { value: "stellarium", label: "Stellarium" },

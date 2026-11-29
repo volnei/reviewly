@@ -92,6 +92,8 @@ export const Prefs = Schema.Struct({
   mergeMethod: Schema.Literals(["merge", "squash", "rebase"]),
   appearance: Schema.Literals([
     "dark",
+    "oled",
+    "darcula",
     "light",
     "system",
     "sunset",
