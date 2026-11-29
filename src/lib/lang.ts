@@ -8,6 +8,7 @@ import "prismjs/components/prism-python";
 import "prismjs/components/prism-ruby";
 import "prismjs/components/prism-java";
 import "prismjs/components/prism-csharp";
+import "prismjs/components/prism-solidity";
 import "prismjs/components/prism-bash";
 import "prismjs/components/prism-shell-session";
 import "prismjs/components/prism-json";
@@ -35,6 +36,7 @@ const EXT_TO_LANG: Record<string, string> = {
   rb: "ruby",
   java: "java",
   cs: "csharp",
+  sol: "solidity",
   sh: "bash",
   bash: "bash",
   zsh: "bash",
