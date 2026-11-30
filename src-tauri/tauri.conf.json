@@ -65,7 +65,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJCNjI4MTlGOEY1OENEMTAKUldRUXpWaVBuNEZpS3lIc3U4ZytmYk1KUU12V3dsOHNnZFNCdWRVMC9GK1c1c3hCcS9hTS96S0gK",
-      "endpoints": ["https://github.com/L0GYKAL/reviewly/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/volnei/reviewly/releases/latest/download/latest.json"]
     }
   }
 }

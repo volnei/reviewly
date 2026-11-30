@@ -6,10 +6,10 @@ Before cutting a release, enable **Release immutability** in the repository’s 
 
 Push the version tag or dispatch the release workflow at the tagged commit. The platform builds attest their local artifacts. The final job renames the draft assets, writes the updater manifest, downloads the draft files back, and verifies the manifest, binaries, and signature files against the workflow’s attestations. Publish the draft after that job succeeds.
 
-After download, pass the released source commit SHA and your fork owner to the verification command:
+After download, pass the released source commit SHA and repository to the verification command:
 
 ```sh
-repo=L0GYKAL/reviewly
+repo=volnei/reviewly
 gh attestation verify "./Reviewly-$version-linux.rpm" --repo "$repo" \
   --signer-workflow "$repo/.github/workflows/release.yml" \
   --source-digest "$release_commit"

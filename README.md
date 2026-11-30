@@ -39,17 +39,17 @@ Reviewly turns the work of reviewing a pull request into one coherent desktop fl
 
 Built with **Tauri 2, Rust, React and TypeScript**. Hobby mode is free and open source under the [GPL-3.0](LICENSE).
 
-## Install this fork
+## Install
 
-Build from source using the [fork checkout](https://github.com/L0GYKAL/reviewly) and the instructions below. Published fork installers appear under [fork releases](https://github.com/L0GYKAL/reviewly/releases).
-
-### Upstream Homebrew package
+### Homebrew
 
 ```sh
 brew install --cask volnei/tap/reviewly
 ```
 
-### Installer formats
+### Direct download
+
+Download the latest installer from [GitHub Releases](https://github.com/volnei/reviewly/releases):
 
 | Platform | Packages |
 | --- | --- |
@@ -184,7 +184,7 @@ The Rust core is the only layer that talks to GitHub and the operating system. T
 3. The [Tauri platform prerequisites](https://tauri.app/start/prerequisites/) for your operating system
 
 ```sh
-git clone https://github.com/L0GYKAL/reviewly.git
+git clone https://github.com/volnei/reviewly.git
 cd reviewly
 bun install
 bun run tauri dev
