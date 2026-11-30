@@ -17,7 +17,7 @@ export interface WhatsNewEntry {
  */
 export const WHATS_NEW: WhatsNewEntry[] = [
   {
-    version: "1.2.0-beta.1",
+    version: "1.2.0",
     date: "2026-11-30",
     items: [
       {
