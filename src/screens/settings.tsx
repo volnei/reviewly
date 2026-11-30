@@ -20,6 +20,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { REVIEW_THEMES } from "@/app/appearance";
+import { CreditsDialog } from "@/app/credits";
 import { settingsCategoryStore, useSettingsCategory } from "@/app/settings-navigation";
 import { type TeamsBillingAccount, useTeamsBilling, useTeamsPlan } from "@/app/teams-billing";
 import { useTitleSlot } from "@/app/title-slot";
@@ -895,6 +896,7 @@ export function SettingsContent() {
 /** The version, the source, the updater, and the release notes. */
 function About() {
   const [version, setVersion] = useState<string | null>(null);
+  const [creditsOpen, setCreditsOpen] = useState(false);
   useEffect(() => {
     if (!isNative()) return;
     void import("@tauri-apps/api/app")
@@ -917,6 +919,9 @@ function About() {
         <Button variant="ghost" size="sm" onClick={openWhatsNew}>
           What’s new
         </Button>
+        <Button variant="ghost" size="sm" onClick={() => setCreditsOpen(true)}>
+          Credits
+        </Button>
         <Button
           variant="ghost"
           size="sm"
@@ -925,6 +930,7 @@ function About() {
           Source on GitHub
         </Button>
       </div>
+      <CreditsDialog open={creditsOpen} onOpenChange={setCreditsOpen} />
     </div>
   );
 }
