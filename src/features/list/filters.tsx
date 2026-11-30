@@ -87,9 +87,11 @@ const storeOf = (key: string) => {
   return s;
 };
 
+export const listFilterKey = (list: string, workspace: string | null): string =>
+  `${list}:${list === "prs" ? "all" : workspace ?? "all"}`;
+
 export function useListFilter(key: string): [ListFilter, (patch: Partial<ListFilter>) => void] {
-  const workspace = useWorkspace();
-  const scopedKey = `${key}:${workspace ?? "all"}`;
+  const scopedKey = listFilterKey(key, useWorkspace());
   const s = storeOf(scopedKey);
   const state = useSyncExternalStore(
     (l) => {
@@ -193,15 +195,17 @@ const viewsStore = persistedStore<{ views: ReadonlyArray<SavedView> }>(
 /** The saved views, of one list or all; the snapshot is the store's own array, so React never loops. */
 export function useSavedViews(list?: string): ReadonlyArray<SavedView> {
   const workspace = useWorkspace();
-  const scopedList = list ? `${list}:${workspace ?? "all"}` : undefined;
+  const scopedList = list ? listFilterKey(list, workspace) : undefined;
   const views = useStore(viewsStore, (s) => s.views);
   return useMemo(
     () =>
-      views.filter((v) =>
-        list
+      views.filter((v) => {
+        const [viewList, scope] = v.list.split(":");
+        if (viewList === "prs") return !list || list === "prs";
+        return list
           ? v.list === scopedList || (!workspace && v.list === list)
-          : v.list.endsWith(`:${workspace ?? "all"}`) || (!workspace && !v.list.includes(":")),
-      ),
+          : scope === (workspace ?? "all") || (!workspace && !scope);
+      }),
     [views, list, scopedList, workspace],
   );
 }
@@ -234,9 +238,14 @@ export function deleteSavedView(id: string) {
 
 /** Put a saved view's filter on its list, from anywhere (the palette). */
 export function applyView(view: SavedView) {
-  const key = view.list.includes(":") ? view.list : `${view.list}:all`;
+  const [list, scope = "all"] = view.list.split(":");
+  const key = listFilterKey(list, scope);
   const s = storeOf(key);
-  s.state = deserializeFilter(view.filter);
+  const filter = deserializeFilter(view.filter);
+  // Keep the repository of legacy PR views now that discovery is global.
+  s.state = list === "prs" && scope !== "all" && !filter.repos.size
+    ? { ...filter, repos: new Set([scope]) }
+    : filter;
   persistFilter(key, s.state);
   for (const l of s.listeners) l();
 }
@@ -411,6 +420,7 @@ interface FilterField {
 export function FilterBar({
   id,
   items,
+  repositories,
   filter,
   set,
   show,
@@ -420,6 +430,7 @@ export function FilterBar({
 }: {
   id: string;
   items: ReadonlyArray<Ranked>;
+  repositories?: ReadonlyArray<string>;
   filter: ListFilter;
   set: (patch: Partial<ListFilter>) => void;
   show: FilterShow;
@@ -470,18 +481,21 @@ export function FilterBar({
           remove: (value) => change(new Set([...values].filter((v) => v !== value))),
         });
     };
-    if (show.repos)
+    if (show.repos) {
+      const counts = new Map(count(items, (item) => item.repo));
+      const options = [...new Set([...(repositories ?? []), ...counts.keys()])];
       multi(
         "repos",
         "Repository",
-        count(items, (i) => i.repo).map(([value, n]) => ({
+        options.map((value) => ({
           value,
           label: value,
-          count: n,
+          count: counts.get(value) ?? 0,
         })),
         filter.repos,
         (repos) => set({ repos }),
       );
+    }
     if (show.authors)
       multi(
         "authors",
@@ -611,7 +625,7 @@ export function FilterBar({
         remove: () => set({ stacked: false }),
       });
     return out;
-  }, [items, filter, set, show]);
+  }, [items, repositories, filter, set, show]);
   const tokens = fields.flatMap((field) =>
     field.values.map((value) => ({
       field,
@@ -631,7 +645,7 @@ export function FilterBar({
             unstyled
             value={filter.q}
             onChange={(e) => set({ q: e.target.value })}
-            placeholder="Search title, author or #number…"
+            placeholder={show.repos ? "Search title, repo, author or #number…" : "Search title, author or #number…"}
             aria-label="Search this list"
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -679,7 +693,7 @@ export function FilterBar({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!name.trim()) return;
-                  saveView(`${id}:${workspace ?? "all"}`, name.trim(), filter);
+                  saveView(listFilterKey(id, workspace), name.trim(), filter);
                   setName("");
                   setNaming(false);
                 }}

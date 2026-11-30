@@ -6,6 +6,7 @@ import {
   applyFilterWithStacks,
   deserializeFilter,
   isFiltering,
+  listFilterKey,
   savedViewPath,
   serializeFilter,
   toggleDraftStatus,
@@ -140,6 +141,11 @@ describe("Shared list filters", () => {
     expect(savedViewPath({ list: "prs:acme/web" })).toBe("/prs");
     expect(savedViewPath({ list: "mentions:all" })).toBe("/mentions");
     expect(savedViewPath({ list: "unknown:all" })).toBe("/inbox");
+  });
+  test("PR discovery shares its filters across workspaces while the Inbox keeps its scope", () => {
+    expect(listFilterKey("prs", "one/app")).toBe("prs:all");
+    expect(listFilterKey("prs", null)).toBe("prs:all");
+    expect(listFilterKey("inbox", "one/app")).toBe("inbox:one/app");
   });
   test("bots and stacks can be combined without losing the rest of the selection", () => {
     const stack = { number: 1, position: 1, size: 2, base: "main" };

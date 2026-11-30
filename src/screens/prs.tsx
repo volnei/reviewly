@@ -2,14 +2,14 @@ import { Effect } from "effect";
 import { useMemo, useRef } from "react";
 
 import { useTitleSlot } from "@/app/title-slot";
-import { useWorkspace, useWorkspaceInbox } from "@/app/workspace";
+import { useAllPullRequestInbox } from "@/app/workspace";
 import { useEffectQuery } from "@/effect/runtime";
 import { useAuth } from "@/effect/services/Auth";
 import { GitHub, splitRepo } from "@/effect/services/GitHub";
 import { fromSummary } from "@/effect/services/Inbox";
 import { usePrefs } from "@/effect/services/Prefs";
 import { type Ranked, Triage } from "@/effect/services/Triage";
-import { persistedStore, type Store, useStore } from "@/effect/store";
+import { persistedStore, useStore } from "@/effect/store";
 import {
   applyFilterWithStacks,
   Chips,
@@ -39,17 +39,7 @@ const decodeDisplay = (raw: unknown): Display => {
     sort: SORTS.includes(r?.sort as Sort) ? (r!.sort as Sort) : "priority",
   };
 };
-// One store per workspace, keyed like the list filter: `<owner/repo>` or `all`.
-const displayStores = new Map<string, Store<Display>>();
-const displayStoreFor = (workspace: string | null): Store<Display> => {
-  const key = `reviewly.v2.prs-display:${workspace ?? "all"}`;
-  let s = displayStores.get(key);
-  if (!s) {
-    s = persistedStore<Display>(key, DEFAULT_DISPLAY, decodeDisplay);
-    displayStores.set(key, s);
-  }
-  return s;
-};
+const displayStore = persistedStore<Display>("reviewly.v2.prs-display:all", DEFAULT_DISPLAY, decodeDisplay);
 
 /**
  * Every pull request in the repositories you watch, from the local cache, with
@@ -67,12 +57,10 @@ export function PrsScreen() {
     </>,
     "desk",
   );
-  const workspace = useWorkspace();
   const auth = useAuth();
   const viewer = auth.viewer?.login ?? null;
   const watched = usePrefs((p) => p.watchedRepos);
-  const inbox = useWorkspaceInbox();
-  const displayStore = displayStoreFor(workspace);
+  const inbox = useAllPullRequestInbox();
   const { group, sort } = useStore(displayStore);
   const setGroup = (group: Group) => displayStore.update((d) => ({ ...d, group }));
   const setSort = (sort: Sort) => displayStore.update((d) => ({ ...d, sort }));
@@ -109,20 +97,18 @@ export function PrsScreen() {
       ? [...inbox.data.turn, ...inbox.data.unsorted, ...inbox.data.later]
       : [];
     for (const i of mine) if (i.kind === "pr") m.set(i.id, { ...(m.get(i.id) ?? {}), ...i });
-    return [...m.values()]
-      .filter((r) => !workspace || r.repo.toLowerCase() === workspace.toLowerCase())
-      .map((r) =>
-        prStatusOf(r) === "merged"
-          ? { ...r, verdict: "routine" as const, why: "merged" }
-          : prStatusOf(r) === "closed"
-            ? {
-                ...r,
-                verdict: "routine" as const,
-                why: "closed without merging",
-              }
-            : r,
-      );
-  }, [cached.data, inbox.data, workspace]);
+    return [...m.values()].map((r) =>
+      prStatusOf(r) === "merged"
+        ? { ...r, verdict: "routine" as const, why: "merged" }
+        : prStatusOf(r) === "closed"
+          ? {
+              ...r,
+              verdict: "routine" as const,
+              why: "closed without merging",
+            }
+          : r,
+    );
+  }, [cached.data, inbox.data]);
 
   const filterable = useWithStacks(all);
 
@@ -179,6 +165,7 @@ export function PrsScreen() {
   // With watched repositories, the Inbox is only a partial subset. Rendering it
   // while the complete PR query is pending produces stacks with missing layers.
   const loading = watched.length > 0 ? cached.isPending : !inbox.data;
+  const filtered = isFiltering(filter);
   useKeepScroll("prs", root, !loading);
   return (
     <div
@@ -188,18 +175,21 @@ export function PrsScreen() {
       <ListHead title="Pull requests">
         {loading
           ? "Looking at GitHub…"
-          : watched.length
-            ? `${all.length} in the ${watched.length} repositor${watched.length === 1 ? "y" : "ies"} you watch, from the cache.`
-            : `${all.length} that involve you. Watch repositories in Settings for the whole list.`}
+          : filtered
+            ? `${items.length} matching.`
+            : watched.length
+              ? `${items.length} across ${watched.length} watched repositor${watched.length === 1 ? "y" : "ies"}.`
+              : `${items.length} that involve you. Watch repositories in Settings for the whole list.`}
       </ListHead>
       <FilterBar
         actions={<SortControl value={sort} onChange={setSort} />}
         id="prs"
         items={filterable}
+        repositories={watched}
         filter={filter}
         set={setFilter}
         show={{
-          repos: !workspace,
+          repos: true,
           labels: true,
           authors: true,
           codeOwners: true,
@@ -232,7 +222,7 @@ export function PrsScreen() {
             it.kind === "pr" || it.kind === "mention" ? <PrPeek item={it} origin="prs" /> : null
           }
           empty={
-            isFiltering(filter) ? (
+            filtered ? (
               <Nothing detail="Try removing a filter or searching for something broader.">
                 No pull requests match this view
               </Nothing>
