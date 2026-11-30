@@ -287,6 +287,7 @@ export function ReadPane({
   const headerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [listOffset, setListOffset] = useState(0);
+  const [ribbonPath, setRibbonPath] = useState<string | null>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   // The gutters, sign and file padding all take space away from the code columns.
   const columns = wrap && viewportWidth > 0
@@ -297,6 +298,7 @@ export function ReadPane({
     [files],
   );
   const restoreIndex = restoring?.file == null ? undefined : fileIndex.get(restoring.file);
+  const ribbonIndex = ribbonPath == null ? undefined : fileIndex.get(ribbonPath);
   const reasons = useMemo(
     () => files.map((file) => (hideNoise ? classify(file as unknown as PullFile) : null)),
     [files, hideNoise],
@@ -408,27 +410,45 @@ export function ReadPane({
     return () => cancelAnimationFrame(frame);
   }, [listOffset, restoreIndex, restoring?.offset, restoring?.top, reviewReady, scrollRef, viewportKey]);
 
-  const rememberPosition = (root: HTMLDivElement) => {
-    if (restoredKey.current !== viewportKey) return;
+  const readViewport = useCallback((root: HTMLDivElement): ReviewScroll | null => {
     const top = root.getBoundingClientRect().top;
     let position: ReviewScroll = { top: root.scrollTop };
-    if (fileView) {
-      const list = listRef.current;
-      for (const item of list?.children ?? []) {
+    let ribbon: string | null = null;
+    const list = listRef.current;
+    if (fileView && list) {
+      for (const item of list.children) {
         const bounds = item.getBoundingClientRect();
         if (bounds.top > top || bounds.bottom <= top) continue;
         const file = files[Number((item as HTMLElement).dataset.index)];
         if (!file) continue;
         position = { ...position, file: file.filename, offset: top - bounds.top };
+        const section = item.querySelector("[data-file]");
+        const heading = section?.firstElementChild;
+        if (section && heading && heading.getBoundingClientRect().bottom <= top &&
+            section.getBoundingClientRect().bottom > top) ribbon = file.filename;
         break;
       }
-      // A scroll can happen before the virtual list renders its new range.
-      // Keep the last file anchor rather than replacing it with an estimate.
-      if (!position.file && list) {
-        const bounds = list.getBoundingClientRect();
-        if (bounds.top <= top && top < bounds.bottom) return;
-      }
     }
+    setRibbonPath(ribbon);
+    // A scroll can happen before the virtual list renders its new range.
+    // Keep the last file anchor rather than replacing it with an estimate.
+    if (fileView && list && !position.file) {
+      const bounds = list.getBoundingClientRect();
+      if (bounds.top <= top && top < bounds.bottom) return null;
+    }
+    return position;
+  }, [fileView, files]);
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const frame = requestAnimationFrame(() => readViewport(root));
+    return () => cancelAnimationFrame(frame);
+  }, [currentPath, fileFolds, listOffset, readViewport, scrollRef, viewportKey, viewportWidth]);
+
+  const rememberPosition = (root: HTMLDivElement) => {
+    const position = readViewport(root);
+    if (restoredKey.current !== viewportKey || !position) return;
     scrollPositionsInSession.set(scrollKey, position);
     if (!restoreSession) return;
     if (pendingWrite.current && (pendingWrite.current.key !== comparisonKey ||
@@ -685,29 +705,29 @@ export function ReadPane({
           positionOf={positionOf}
         />
       ) : null}
-      {fileView && currentPath ? (
+      {fileView && ribbonPath && ribbonIndex != null ? (
         <header
           aria-label="Current file"
           className="flex h-9 shrink-0 items-center gap-3 border-b border-hair bg-desk px-4"
         >
-          {files[currentIndex].status !== "removed" || files[currentIndex].patch ? (
+          {files[ribbonIndex].status !== "removed" || files[ribbonIndex].patch ? (
             <FileCollapseToggle
-              open={isFileOpen(currentIndex)}
-              disabled={composing?.path === currentPath}
+              open={isFileOpen(ribbonIndex)}
+              disabled={composing?.path === ribbonPath}
               onToggle={() => {
-                const open = !isFileOpen(currentIndex);
-                setFileOpen(currentPath, open);
-                if (!open) requestAnimationFrame(() => reveal(currentPath));
+                const open = !isFileOpen(ribbonIndex);
+                setFileOpen(ribbonPath, open);
+                if (!open) requestAnimationFrame(() => reveal(ribbonPath));
               }}
             />
           ) : null}
-          <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={currentPath}>
-            {currentPath}
+          <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={ribbonPath}>
+            {ribbonPath}
           </span>
           <ViewedToggle
-            viewed={viewed.has(currentPath)}
-            disabled={!viewed.has(currentPath) && composing?.path === currentPath}
-            onToggle={() => toggleViewed(currentPath)}
+            viewed={viewed.has(ribbonPath)}
+            disabled={!viewed.has(ribbonPath) && composing?.path === ribbonPath}
+            onToggle={() => toggleViewed(ribbonPath)}
           />
         </header>
       ) : null}
