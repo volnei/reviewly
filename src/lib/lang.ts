@@ -45,6 +45,7 @@ const EXT_TO_LANG: Record<string, string> = {
   yml: "yaml",
   toml: "toml",
   md: "markdown",
+  markdown: "markdown",
   mdx: "markdown",
   sql: "sql",
   css: "css",

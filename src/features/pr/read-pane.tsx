@@ -1,6 +1,6 @@
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Effect } from "effect";
-import { Check, ChevronRight, Copy, ExternalLink, Link2 } from "lucide-react";
+import { BookOpen, Check, ChevronRight, Copy, ExternalLink, Link2 } from "lucide-react";
 import {
   memo,
   type MutableRefObject,
@@ -26,6 +26,7 @@ import { age } from "@/features/list/row";
 import { linesText } from "@/lib/diff";
 import { classify, type HIDE_LABEL } from "@/lib/focus";
 import type { GuidedStep } from "@/lib/guided";
+import { detectLanguage } from "@/lib/lang";
 import type { PullFile } from "@/lib/tauri";
 import { safeOpenUrl } from "@/lib/ui";
 import { cn } from "@/lib/utils";
@@ -80,6 +81,7 @@ export interface Since {
  */
 export type PrView = ReviewView;
 const scrollPositionsInSession = new Map<string, ReviewScroll>();
+const markdownPreviewsInSession = new Map<string, ReadonlySet<string>>();
 
 export interface ReadNavigation {
   jumpToFile: (path: string, align?: "start" | "center") => void;
@@ -288,6 +290,9 @@ export function ReadPane({
   const listRef = useRef<HTMLDivElement>(null);
   const [listOffset, setListOffset] = useState(0);
   const [ribbonPath, setRibbonPath] = useState<string | null>(null);
+  const [markdownPreviews, setMarkdownPreviews] = useState<ReadonlySet<string>>(() =>
+    markdownPreviewsInSession.get(comparisonKey) ?? new Set(),
+  );
   const [viewportWidth, setViewportWidth] = useState(0);
   // The gutters, sign and file padding all take space away from the code columns.
   const columns = wrap && viewportWidth > 0
@@ -320,6 +325,19 @@ export function ReadPane({
     measuredSizes.current.delete(path);
     onFileStateChange(path, open, isViewed);
   }, [onFileStateChange, viewed]);
+  const setMarkdownPreview = useCallback((path: string, enabled: boolean) => {
+    const current = markdownPreviewsInSession.get(comparisonKey) ?? markdownPreviews;
+    if (current.has(path) !== enabled) {
+      const next = new Set(current);
+      if (enabled) next.add(path);
+      else next.delete(path);
+      markdownPreviewsInSession.set(comparisonKey, next);
+      setMarkdownPreviews(next);
+    }
+    const index = fileIndex.get(path);
+    if (enabled && index != null && !isFileOpen(index)) setFileOpen(path, true);
+  }, [comparisonKey, fileIndex, isFileOpen, markdownPreviews, setFileOpen]);
+
   const [target, setTarget] = useState<{
     path: string;
     line: { side: "L" | "R"; line: number } | null;
@@ -561,8 +579,9 @@ export function ReadPane({
       const request = { path, line: side != null && line != null ? { side, line } : null };
       setTarget(request);
       const clearTarget = () => setTarget((current) => current === request ? null : current);
-      if (side != null && line != null && !isFileOpen(index)) {
-        setFileOpen(path, true);
+      if (side != null && line != null) {
+        setMarkdownPreview(path, false);
+        if (!isFileOpen(index)) setFileOpen(path, true);
       }
       virtualizer.scrollToIndex(index, { align });
       let attempts = 0;
@@ -581,7 +600,7 @@ export function ReadPane({
       };
       requestAnimationFrame(finish);
     },
-    [fileIndex, isFileOpen, setFileOpen, virtualizer],
+    [fileIndex, isFileOpen, setFileOpen, setMarkdownPreview, virtualizer],
   );
   const toggleViewed = useCallback((path: string) => {
     const index = fileIndex.get(path);
@@ -724,6 +743,16 @@ export function ReadPane({
           <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={ribbonPath}>
             {ribbonPath}
           </span>
+          {canPreviewMarkdown(files[ribbonIndex]) ? (
+            <MarkdownPreviewToggle
+              active={isFileOpen(ribbonIndex) && markdownPreviews.has(ribbonPath)}
+              disabled={composing?.path === ribbonPath}
+              onToggle={() => {
+                setMarkdownPreview(ribbonPath, !(isFileOpen(ribbonIndex) && markdownPreviews.has(ribbonPath)));
+                requestAnimationFrame(() => reveal(ribbonPath));
+              }}
+            />
+          ) : null}
           <ViewedToggle
             viewed={viewed.has(ribbonPath)}
             disabled={!viewed.has(ribbonPath) && composing?.path === ribbonPath}
@@ -963,6 +992,8 @@ export function ReadPane({
                       open={open}
                       onOpenChange={setFileOpen}
                       onToggleViewed={toggleViewed}
+                      markdown={markdownPreviews.has(f.filename)}
+                      onMarkdownChange={setMarkdownPreview}
                       scrollRef={scrollRef}
                       targetLine={target?.path === f.filename ? target.line : null}
                     />
@@ -1151,6 +1182,8 @@ const FileSection = memo(function FileSection({
   open,
   onOpenChange,
   onToggleViewed,
+  markdown,
+  onMarkdownChange,
   scrollRef,
   targetLine,
 }: {
@@ -1160,13 +1193,19 @@ const FileSection = memo(function FileSection({
   open: boolean;
   onOpenChange: (path: string, open: boolean) => void;
   onToggleViewed: (path: string) => void;
+  markdown: boolean;
+  onMarkdownChange: (path: string, enabled: boolean) => void;
   scrollRef: React.RefObject<HTMLDivElement>;
   targetLine: { side: "L" | "R"; line: number } | null;
 }) {
   const deleted = f.status === "removed";
+  const showMarkdown = open && markdown && canPreviewMarkdown(f);
+  const repo = `${ctx.prRef.owner}/${ctx.prRef.repo}`;
+  const encodedPath = f.filename.split("/").map(encodeURIComponent).join("/");
   const permalink = githubWebUrl(
-    `${ctx.prRef.owner}/${ctx.prRef.repo}/blob/${deleted ? ctx.baseSha : ctx.headSha}/${f.filename}`,
+    `${repo}/blob/${deleted ? ctx.baseSha : ctx.headSha}/${encodedPath}`,
   );
+  const rawUrl = githubWebUrl(`${repo}/raw/${ctx.headSha}/${encodedPath}`);
   const copy = (text: string, said: string) =>
     navigator.clipboard
       .writeText(text)
@@ -1179,7 +1218,7 @@ const FileSection = memo(function FileSection({
     ctx.localBranch
       ? Effect.flatMap(Git, (g) => g.branchReviewFile(ctx.clone ?? "", ctx.headSha, f.filename))
       : Effect.flatMap(GitHub, (g) => g.fileContent(ctx.prRef.owner, ctx.prRef.repo, f.filename, ctx.headSha)),
-    { enabled: wantFull, staleTime: Number.POSITIVE_INFINITY, retry: false },
+    { enabled: wantFull || showMarkdown, staleTime: Number.POSITIVE_INFINITY, retry: false },
   );
   const fullText = !wantFull ? undefined : full.isError ? null : full.data;
   const ts = ctx.threadsByPath.get(f.filename) ?? [];
@@ -1319,10 +1358,41 @@ const FileSection = memo(function FileSection({
           {f.additions ? <span className="text-add">+{f.additions}</span> : null}{" "}
           {f.deletions ? <span className="text-del">−{f.deletions}</span> : null}
         </span>
+        {canPreviewMarkdown(f) ? (
+          <MarkdownPreviewToggle
+            active={showMarkdown}
+            disabled={ctx.composing?.path === f.filename}
+            onToggle={() => onMarkdownChange(f.filename, !showMarkdown)}
+          />
+        ) : null}
         <ViewedToggle viewed={read} disabled={!read && ctx.composing?.path === f.filename} onToggle={() => onToggleViewed(f.filename)} />
       </header>
       {deleted && (!open || !f.patch) ? (
         <p className="px-3 py-2 text-[12.5px] text-ink-3">This file was deleted.</p>
+      ) : showMarkdown ? (
+        <div aria-label="Rendered Markdown" role="region" className="border-y border-hair px-6 py-5">
+          {full.isError ? (
+            <div className="flex items-center gap-3 text-[13px] text-ink-2">
+              <span>Couldn’t load this Markdown file.</span>
+              <button type="button" className="underline" onClick={() => void full.refetch()}>Retry</button>
+            </div>
+          ) : full.data == null ? (
+            <p role="status" className="text-[13px] text-ink-2">Loading Markdown…</p>
+          ) : full.data.trim() ? (
+            <Markdown className="mx-auto max-w-[920px]" resolveUrl={ctx.prRef.owner === "local" ? undefined : (url, key) => {
+              if (!url || /^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+              try {
+                return new URL(url, key === "src" ? rawUrl : permalink).href;
+              } catch {
+                return "";
+              }
+            }}>
+              {full.data}
+            </Markdown>
+          ) : (
+            <p className="text-[13px] text-ink-2">This Markdown file is empty.</p>
+          )}
+        </div>
       ) : open ? (
         <Diff
           filename={f.filename}
@@ -1388,6 +1458,27 @@ const FileSection = memo(function FileSection({
     </section>
   );
 });
+
+function canPreviewMarkdown(file: S.PullFile): boolean {
+  return file.status !== "removed" && detectLanguage(file.filename) === "markdown";
+}
+
+function MarkdownPreviewToggle({ active, disabled, onToggle }: {
+  active: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <IconButton
+      label={active ? "Show source diff" : "Show rendered Markdown"}
+      pressed={active}
+      disabled={disabled}
+      onClick={onToggle}
+    >
+      <BookOpen className="size-3.5" aria-hidden="true" />
+    </IconButton>
+  );
+}
 
 function FileCollapseToggle({
   open,

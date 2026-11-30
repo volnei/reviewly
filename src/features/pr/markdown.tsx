@@ -1,7 +1,7 @@
 import { safeOpenUrl } from "@/lib/ui";
 import { cn } from "@/lib/utils";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type UrlTransform } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -54,7 +54,8 @@ function Table({ children, ...props }: ComponentPropsWithoutRef<"table">) {
 export function Markdown({
   children,
   className,
-}: { children: string | null | undefined; className?: string }) {
+  resolveUrl,
+}: { children: string | null | undefined; className?: string; resolveUrl?: UrlTransform }) {
   if (!children?.trim()) return null;
   return (
     <div className={cn("selectable prose-reviewly text-[13px] leading-[1.55] text-ink", className)}>
@@ -62,6 +63,7 @@ export function Markdown({
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeRaw, [rehypeSanitize, schema]]}
         components={{ a: A, img: Img, table: Table }}
+        urlTransform={resolveUrl ? (url, key, node) => defaultUrlTransform(resolveUrl(url, key, node) ?? url) : undefined}
       >
         {children}
       </ReactMarkdown>
