@@ -1,5 +1,5 @@
 import { UnfoldVertical } from "lucide-react";
-import { Fragment, memo, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   type DiffLine,
@@ -54,6 +54,9 @@ export interface DiffProps {
   /** The whole file at the head commit once asked for: undefined while loading, null when it can't be had. */
   readonly fullText?: string | null;
   readonly onNeedFullText?: () => void;
+  /** The review's scroller, shared by the files and the lines within a large file. */
+  readonly scrollRef?: RefObject<HTMLDivElement>;
+  readonly targetLine?: { readonly side: Side; readonly line: number } | null;
   /** Something beside a hunk header: who touched it, from the clone. */
   readonly aside?: (hunk: Hunk) => ReactNode;
 }
@@ -76,7 +79,7 @@ type HunkProps = {
   codeCls: string;
   pick: Pick;
   /** The changed stretches inside paired lines, to light. */
-  intra: ReadonlyMap<DiffLine, ReadonlyArray<Range>>;
+  intra: ReturnType<typeof intraPairs>;
   aside?: (hunk: Hunk) => ReactNode;
 } & Pick2<DiffProps, "under" | "onComment" | "idPrefix">;
 type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
@@ -93,6 +96,8 @@ export function Diff({
   selection,
   fullText,
   onNeedFullText,
+  scrollRef,
+  targetLine,
   aside,
 }: DiffProps) {
   // No patch, but the file at the head: shown whole, every line a context line you can comment on.
@@ -122,6 +127,8 @@ export function Diff({
     return hideWhitespace ? hideWhitespaceOnly(h) : h;
   }, [patch, hideWhitespace, wholeFile]);
   const gaps = useMemo(() => gapsOf(hunks), [hunks]);
+  const splitRows = useMemo(() => split ? hunks.map(toSplit) : [], [hunks, split]);
+  const fileLines = useMemo(() => fullText?.split("\n") ?? null, [fullText]);
   const intra = useMemo(() => intraPairs(hunks), [hunks]);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set());
   const lang = useMemo(() => detectLanguage(filename), [filename]);
@@ -210,12 +217,11 @@ export function Diff({
 
   const cols = split ? 4 : 3;
   const codeCls = wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre";
-  const fileLines = fullText == null ? null : fullText.split("\n");
   const expand = (i: number) => {
     setExpanded((s) => new Set([...s, i]));
     if (fileLines == null) onNeedFullText?.();
   };
-  const gapRow = (i: number) => {
+  const gapRow = (i: number, start = 0, count = Infinity) => {
     const g = gaps[i];
     const size = g.toNew == null ? null : g.toNew - g.fromNew + 1;
     if (size != null && size <= 0) return null;
@@ -229,9 +235,10 @@ export function Diff({
           </td>
         </tr>
       );
-    const to = g.toNew ?? fileLines.length;
+    const from = g.fromNew + start;
+    const to = Math.min(g.toNew ?? fileLines.length, from + count - 1);
     const rows: ContextRow[] = [];
-    for (let n = g.fromNew; n <= to; n++) {
+    for (let n = from; n <= to; n++) {
       const text = fileLines[n - 1];
       if (text === undefined) break;
       rows.push({ oldLine: g.fromOld + (n - g.fromNew), newLine: n, text });
@@ -251,50 +258,170 @@ export function Diff({
     );
   };
 
+  const tableRows = hunks.reduce((sum, hunk, i) =>
+    sum + (split ? splitRows[i].length : hunk.lines.length), 0);
+  const hasLargeGap = !!fileLines && gaps.some((gap, i) =>
+    expanded.has(i) && (gap.toNew ?? fileLines.length) - gap.fromNew + 1 > DIFF_CHUNK_SIZE,
+  );
+  const windowed = !!scrollRef && (tableRows > DIFF_CHUNK_SIZE * 3 || hasLargeGap);
+  // A deep jump and an open composer both need their row even if it is offscreen.
+  const pinnedLines = [
+    ...(targetLine ? [targetLine] : []),
+    ...(selection ? [{ side: selection.side, line: selection.end }] : []),
+  ];
+  const matchesLine = (oldLine: number | null, newLine: number | null) =>
+    pinnedLines.some(({ side, line }) => (side === "L" ? oldLine : newLine) === line);
+  const renderGap = (i: number) => {
+    const gap = gaps[i];
+    if (!fileLines || !expanded.has(i)) return <tbody>{gapRow(i)}</tbody>;
+    const total = Math.min(gap.toNew ?? fileLines.length, fileLines.length) - gap.fromNew + 1;
+    if (total <= DIFF_CHUNK_SIZE) return <tbody>{gapRow(i)}</tbody>;
+    return Array.from({ length: Math.ceil(total / DIFF_CHUNK_SIZE) }, (_, index) => {
+      const start = index * DIFF_CHUNK_SIZE;
+      const count = Math.min(DIFF_CHUNK_SIZE, total - start);
+      const pinned = pinnedLines.some(({ side, line }) => {
+        const first = (side === "L" ? gap.fromOld : gap.fromNew) + start;
+        return line >= first && line < first + count;
+      });
+      return (
+        <DiffChunk key={`g${i}-${index}`} count={count} cols={cols} scrollRef={scrollRef} pinned={pinned}>
+          {() => gapRow(i, start, count)}
+        </DiffChunk>
+      );
+    });
+  };
+  const renderHunk = (hunk: Hunk, hunkIndex: number, start = 0, count?: number) => {
+    const props = { hunk, lang, under, onComment, idPrefix, codeCls, pick, intra, aside };
+    return split ? (
+      <SplitHunk {...props} rows={splitRows[hunkIndex].slice(start, count == null ? undefined : start + count)}
+        showHeader={start === 0} />
+    ) : (
+      <UnifiedHunk {...props} lines={hunk.lines.slice(start, count == null ? undefined : start + count)} />
+    );
+  };
+  const renderHunkChunks = (hunk: Hunk, i: number) => {
+    const length = split ? splitRows[i].length : hunk.lines.length;
+    return Array.from({ length: Math.ceil(length / DIFF_CHUNK_SIZE) }, (_, index) => {
+      const start = index * DIFF_CHUNK_SIZE;
+      const count = Math.min(DIFF_CHUNK_SIZE, length - start);
+      const pinned = pinnedLines.length > 0 && (split
+        ? splitRows[i].slice(start, start + count).some((row) => matchesLine(row.left?.oldLine ?? null, row.right?.newLine ?? null))
+        : hunk.lines.slice(start, start + count).some((row) => matchesLine(row.oldLine, row.newLine)));
+      return (
+        <DiffChunk key={index} count={count} cols={cols} scrollRef={scrollRef} pinned={pinned}>
+          {() => renderHunk(hunk, i, start, count)}
+        </DiffChunk>
+      );
+    });
+  };
+
   return (
     <div className={cn(!wrap && "overflow-x-auto scrollbar-thin")}>
       <table
         className={cn(
           "w-full border-collapse font-mono text-[12px] leading-[20px]",
+          windowed && wrap && "table-fixed",
           drag ? "select-none" : "selectable",
         )}
         translate="no"
       >
-        <tbody>
-          {hunks.map((h, i) => (
-            <Fragment key={`${h.header}-${i}`}>
-              {gapRow(i)}
-              {split ? (
-                <SplitHunk
-                  hunk={h}
-                  lang={lang}
-                  under={under}
-                  onComment={onComment}
-                  idPrefix={idPrefix}
-                  codeCls={codeCls}
-                  pick={pick}
-                  intra={intra}
-                  aside={aside}
-                />
-              ) : (
-                <UnifiedHunk
-                  hunk={h}
-                  lang={lang}
-                  under={under}
-                  onComment={onComment}
-                  idPrefix={idPrefix}
-                  codeCls={codeCls}
-                  pick={pick}
-                  intra={intra}
-                  aside={aside}
-                />
-              )}
-            </Fragment>
-          ))}
-          {gapRow(hunks.length)}
-        </tbody>
+        {windowed && wrap ? (
+          <colgroup>
+            <col className="w-[46px]" />
+            {split ? <col /> : null}
+            <col className="w-[46px]" />
+            <col />
+          </colgroup>
+        ) : null}
+        {windowed ? (
+          <>
+            {hunks.map((hunk, i) => (
+              <Fragment key={`${hunk.header}-${i}`}>
+                {renderGap(i)}
+                {renderHunkChunks(hunk, i)}
+              </Fragment>
+            ))}
+            {renderGap(hunks.length)}
+          </>
+        ) : (
+          <tbody>
+            {hunks.map((hunk, i) => (
+              <Fragment key={`${hunk.header}-${i}`}>
+                {gapRow(i)}
+                {renderHunk(hunk, i)}
+              </Fragment>
+            ))}
+            {gapRow(hunks.length)}
+          </tbody>
+        )}
       </table>
     </div>
+  );
+}
+
+const DIFF_CHUNK_SIZE = 72;
+
+const chunkObservers = new WeakMap<Element, {
+  observer: IntersectionObserver;
+  listeners: Map<Element, (visible: boolean) => void>;
+}>();
+
+function observeChunk(root: Element, chunk: Element, onChange: (visible: boolean) => void) {
+  let entry = chunkObservers.get(root);
+  if (!entry) {
+    const listeners = new Map<Element, (visible: boolean) => void>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) listeners.get(entry.target)?.(entry.isIntersecting);
+    }, { root, rootMargin: "420px 0px" });
+    entry = { observer, listeners };
+    chunkObservers.set(root, entry);
+  }
+  const { observer, listeners } = entry;
+  listeners.set(chunk, onChange);
+  observer.observe(chunk);
+  return () => {
+    observer.unobserve(chunk);
+    listeners.delete(chunk);
+    if (!listeners.size) {
+      observer.disconnect();
+      chunkObservers.delete(root);
+    }
+  };
+}
+
+/** Keep the measured height when the code rows leave the review viewport. */
+function DiffChunk({ count, cols, scrollRef, pinned, children }: {
+  count: number;
+  cols: number;
+  scrollRef: DiffProps["scrollRef"];
+  pinned: boolean;
+  children: () => ReactNode;
+}) {
+  const body = useRef<HTMLTableSectionElement>(null);
+  const height = useRef<number>();
+  const [visible, setVisible] = useState(false);
+  const show = visible || pinned;
+  useLayoutEffect(() => {
+    const node = body.current;
+    const root = scrollRef?.current;
+    if (!node || !root) return;
+    return observeChunk(root, node, setVisible);
+  }, [scrollRef]);
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (!show || !node) return;
+    const measure = () => { height.current = node.getBoundingClientRect().height; };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [show]);
+  return (
+    <tbody ref={body}>
+      {show ? children() : (
+        <tr aria-hidden="true"><td colSpan={cols} style={{ height: height.current ?? count * 20 }} /></tr>
+      )}
+    </tbody>
   );
 }
 
@@ -544,6 +671,7 @@ function ContextRows({
 
 function UnifiedHunk({
   hunk,
+  lines,
   lang,
   under,
   onComment,
@@ -552,10 +680,10 @@ function UnifiedHunk({
   pick,
   intra,
   aside,
-}: HunkProps) {
+}: HunkProps & { lines: ReadonlyArray<DiffLine> }) {
   return (
     <>
-      {hunk.lines.map((l, i) => {
+      {lines.map((l, i) => {
         if (l.kind === "hunk")
           return <HunkHeader key={`h${i}`} text={l.text} cols={3} aside={aside?.(hunk)} />;
         const side: Side = l.kind === "del" ? "L" : "R";
@@ -598,6 +726,8 @@ function UnifiedHunk({
 
 function SplitHunk({
   hunk,
+  rows,
+  showHeader,
   lang,
   under,
   onComment,
@@ -606,8 +736,7 @@ function SplitHunk({
   pick,
   intra,
   aside,
-}: HunkProps) {
-  const rows = useMemo(() => toSplit(hunk), [hunk]);
+}: HunkProps & { rows: ReturnType<typeof toSplit>; showHeader: boolean }) {
   const cell = (side: Side, n: number | null, l: DiffLine | null) => {
     const on = n != null && pick.sel(side, n);
     return (
@@ -640,7 +769,7 @@ function SplitHunk({
   };
   return (
     <>
-      <HunkHeader text={hunk.header} cols={4} aside={aside?.(hunk)} />
+      {showHeader ? <HunkHeader text={hunk.header} cols={4} aside={aside?.(hunk)} /> : null}
       {rows.map((r, i) => {
         if (r.left?.kind === "hunk") return null;
         const left = r.left,

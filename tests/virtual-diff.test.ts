@@ -40,6 +40,12 @@ describe("virtual diff model", () => {
     expect(estimateFileHeight(changed, false)).toBeGreaterThan(estimateFileHeight(changed, true));
   });
 
+  test("accounts for wrapping when estimating an unmounted file's height", () => {
+    const long = file(`@@ -1 +1 @@\n-${"a".repeat(32)}\n+${"b".repeat(32)}`);
+    expect(estimateFileHeight(long, false, 16)).toBe(estimateFileHeight(long, false) + 40);
+    expect(estimateFileHeight(long, true, 16)).toBe(estimateFileHeight(long, true));
+  });
+
   test("folds a pathological single-file diff before it can monopolize the UI thread", () => {
     const huge = file(
       `@@ -1,1 +1,${LARGE_DIFF_LINES + 1} @@\n${Array.from(

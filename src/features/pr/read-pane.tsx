@@ -2,6 +2,7 @@ import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Effect } from "effect";
 import { Check, ChevronRight, Copy, ExternalLink, Link2 } from "lucide-react";
 import {
+  memo,
   type MutableRefObject,
   type ReactNode,
   useCallback,
@@ -286,6 +287,11 @@ export function ReadPane({
   const headerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [listOffset, setListOffset] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  // The gutters, sign and file padding all take space away from the code columns.
+  const columns = wrap && viewportWidth > 0
+    ? Math.max(16, Math.floor((viewportWidth - 190) / (split ? 14.4 : 7.2)))
+    : undefined;
   const fileIndex = useMemo(
     () => new Map(files.map((file, index) => [file.filename, index])),
     [files],
@@ -312,7 +318,10 @@ export function ReadPane({
     measuredSizes.current.delete(path);
     onFileStateChange(path, open, isViewed);
   }, [onFileStateChange, viewed]);
-  const [targetPath, setTargetPath] = useState<string | null>(null);
+  const [target, setTarget] = useState<{
+    path: string;
+    line: { side: "L" | "R"; line: number } | null;
+  } | null>(null);
   const pinned = useMemo(() => {
     const indices = new Set<number>();
     if (composing) {
@@ -323,17 +332,17 @@ export function ReadPane({
       const index = fileIndex.get(guided.plan.steps[guided.step].path);
       if (index != null) indices.add(index);
     }
-    if (targetPath) {
-      const index = fileIndex.get(targetPath);
+    if (target) {
+      const index = fileIndex.get(target.path);
       if (index != null) indices.add(index);
     }
     return indices;
-  }, [composing, fileIndex, guided.plan, guided.step, targetPath, view]);
+  }, [composing, fileIndex, guided.plan, guided.step, target, view]);
   const virtualizer = useVirtualizer({
     count: files.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => {
-      return estimateFileHeight(files[index], !isFileOpen(index)) + 32;
+      return estimateFileHeight(files[index], !isFileOpen(index), columns) + 32;
     },
     getItemKey: (index) => files[index]?.filename ?? index,
     overscan: 2,
@@ -358,7 +367,7 @@ export function ReadPane({
   }
   let geometryStart = listOffset;
   const fileGeometry = files.map((file, index) => {
-    const size = measuredSizes.current.get(file.filename) ?? estimateFileHeight(file, !isFileOpen(index)) + 32;
+    const size = measuredSizes.current.get(file.filename) ?? estimateFileHeight(file, !isFileOpen(index), columns) + 32;
     const geometry = { start: geometryStart, size, end: geometryStart + size };
     geometryStart += size;
     return geometry;
@@ -370,10 +379,12 @@ export function ReadPane({
     if (!list || !root || (view !== "files" && view !== "guided")) return;
     const measure = () => {
       const rr = root.getBoundingClientRect();
+      setViewportWidth(root.clientWidth);
       setListOffset(list.getBoundingClientRect().top - rr.top + root.scrollTop);
     };
     measure();
     const observer = new ResizeObserver(measure);
+    observer.observe(root);
     if (headerRef.current) observer.observe(headerRef.current);
     if (list.parentElement) observer.observe(list.parentElement);
     return () => observer.disconnect();
@@ -450,7 +461,7 @@ export function ReadPane({
     });
     return grouped;
   }, [steps]);
-  const ctx: FileCtx = {
+  const ctx: FileCtx = useMemo(() => ({
     prRef,
     headSha: pull.head.sha,
     baseSha: localBaseSha ?? pull.base.sha,
@@ -479,7 +490,12 @@ export function ReadPane({
     viewer,
     ops,
     viewed,
-  };
+  }), [
+    prRef, pull.head.sha, localBaseSha, pull.base.sha, localBranch, clone, onCommitPr,
+    split, wrap, hideWhitespace, steps, threadsByPath, draftsByPath, stepsByPath,
+    showGuided, provider, composing, setComposing, onDraft, onDraftChange, onDraftDiscard,
+    onReply, onResolve, onStepJump, guided, stepActions, viewer, ops, viewed,
+  ]);
   const marks: MapMark[] = useMemo(
     () => [
       ...threads
@@ -522,7 +538,9 @@ export function ReadPane({
     ) => {
       const index = fileIndex.get(path);
       if (index == null) return;
-      setTargetPath(path);
+      const request = { path, line: side != null && line != null ? { side, line } : null };
+      setTarget(request);
+      const clearTarget = () => setTarget((current) => current === request ? null : current);
       if (side != null && line != null && !isFileOpen(index)) {
         setFileOpen(path, true);
       }
@@ -535,9 +553,11 @@ export function ReadPane({
         if (element) {
           element.scrollIntoView({ block: align });
           onReveal?.();
+          requestAnimationFrame(clearTarget);
           return;
         }
         if (attempts++ < 12) requestAnimationFrame(finish);
+        else clearTarget();
       };
       requestAnimationFrame(finish);
     },
@@ -921,8 +941,10 @@ export function ReadPane({
                       reason={reason}
                       ctx={ctx}
                       open={open}
-                      onOpenChange={(next) => setFileOpen(f.filename, next)}
-                      onToggleViewed={() => toggleViewed(f.filename)}
+                      onOpenChange={setFileOpen}
+                      onToggleViewed={toggleViewed}
+                      scrollRef={scrollRef}
+                      targetLine={target?.path === f.filename ? target.line : null}
                     />
                   </div>
                 );
@@ -1102,20 +1124,24 @@ interface FileCtx {
  * about that line. Generated files start folded; the whole file at the head
  * is fetched only once someone unfolds a gap.
  */
-function FileSection({
+const FileSection = memo(function FileSection({
   f,
   reason,
   ctx,
   open,
   onOpenChange,
   onToggleViewed,
+  scrollRef,
+  targetLine,
 }: {
   f: S.PullFile;
   reason: ReturnType<typeof classify>;
   ctx: FileCtx;
   open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onToggleViewed: () => void;
+  onOpenChange: (path: string, open: boolean) => void;
+  onToggleViewed: (path: string) => void;
+  scrollRef: React.RefObject<HTMLDivElement>;
+  targetLine: { side: "L" | "R"; line: number } | null;
 }) {
   const deleted = f.status === "removed";
   const permalink = githubWebUrl(
@@ -1241,7 +1267,7 @@ function FileSection({
           <FileCollapseToggle
             open={open}
             disabled={ctx.composing?.path === f.filename}
-            onToggle={() => onOpenChange(!open)}
+            onToggle={() => onOpenChange(f.filename, !open)}
           />
         ) : null}
         <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink">{f.filename}</span>
@@ -1273,7 +1299,7 @@ function FileSection({
           {f.additions ? <span className="text-add">+{f.additions}</span> : null}{" "}
           {f.deletions ? <span className="text-del">−{f.deletions}</span> : null}
         </span>
-        <ViewedToggle viewed={read} disabled={!read && ctx.composing?.path === f.filename} onToggle={onToggleViewed} />
+        <ViewedToggle viewed={read} disabled={!read && ctx.composing?.path === f.filename} onToggle={() => onToggleViewed(f.filename)} />
       </header>
       {deleted && (!open || !f.patch) ? (
         <p className="px-3 py-2 text-[12.5px] text-ink-3">This file was deleted.</p>
@@ -1311,6 +1337,8 @@ function FileSection({
             ctx.setComposing({ path: f.filename, side, line, startLine: o?.start });
           }}
           fullText={fullText}
+          scrollRef={scrollRef}
+          targetLine={targetLine}
           onNeedFullText={deleted ? undefined : () => setWantFull(true)}
           aside={
             ctx.clone
@@ -1329,7 +1357,7 @@ function FileSection({
       ) : read ? null : (
         <button
           type="button"
-          onClick={() => onOpenChange(true)}
+          onClick={() => onOpenChange(f.filename, true)}
           className="flex h-9 w-full items-center gap-2 px-3 text-left text-[12.5px] text-ink-3 hover:text-ink"
         >
           {reason ? FOLD_WHY[reason] : "Folded"} — {f.changes} line{f.changes === 1 ? "" : "s"}{" "}
@@ -1339,7 +1367,7 @@ function FileSection({
       )}
     </section>
   );
-}
+});
 
 function FileCollapseToggle({
   open,
