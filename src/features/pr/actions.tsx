@@ -45,6 +45,12 @@ const METHODS: ReadonlyArray<{ value: MergeMethod; label: string; hint: string }
 
 type Fx = Effect.Effect<unknown, unknown, AppServices>;
 
+export function copyPullLink(pull: Pick<S.PullDetail, "title" | "html_url">) {
+  void copyNamedLink(pull.title, pull.html_url)
+    .then(() => toast.say("Link copied"))
+    .catch(() => toast.fail("Couldn’t copy the link"));
+}
+
 /**
  * Everything with consequences that isn't the decision: words, in one menu,
  * with a dialog where it can't be undone. The menu changes with the PR's state
@@ -290,13 +296,7 @@ export function MoreMenu({
             Wrap long lines
           </MenuCheckboxItem>
           <MenuSeparator />
-          <MenuItem
-            onClick={() =>
-              copyNamedLink(pull.title, pull.html_url)
-                .then(() => toast.say("Link copied"))
-                .catch(() => toast.fail("Couldn’t copy the link"))
-            }
-          >
+          <MenuItem onClick={() => copyPullLink(pull)}>
             Copy link
           </MenuItem>
           <MenuItem onClick={() => void onRefresh()}>Refresh</MenuItem>

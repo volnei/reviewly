@@ -10,6 +10,7 @@ import {
   Columns2,
   ExternalLink,
   GitCompareArrows,
+  Link2,
   Moon,
   PanelLeftClose,
   RefreshCw,
@@ -37,7 +38,7 @@ import { prId } from "@/effect/services/Inbox";
 import { prefsStore, tomorrowMorning, usePrefs } from "@/effect/services/Prefs";
 import { rememberSelection } from "@/features/list/list";
 import { age } from "@/features/list/row";
-import { MoreMenu } from "@/features/pr/actions";
+import { copyPullLink, MoreMenu } from "@/features/pr/actions";
 import { prContext } from "@/features/pr/ai";
 import { anchorDraft, commentVersion, formatInlineDrafts, mapDraft } from "@/features/pr/branch-review";
 import { BranchReviewLink, currentPullDiff } from "@/features/pr/branch-review-link";
@@ -75,7 +76,6 @@ import { UserCard } from "@/features/pr/user-card";
 import { hunkStarts } from "@/features/pr/virtual-diff";
 import { useWorkspace } from "@/features/pr/workspace";
 import type { AiAction } from "@/lib/ai-actions";
-import { copyNamedLink } from "@/lib/clipboard";
 import { toLocalId } from "@/lib/local-id";
 import { APP_STORE } from "@/lib/edition";
 import { readingMinutes } from "@/lib/estimate";
@@ -1271,10 +1271,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           id: "copy",
           label: "Copy the link",
           run: () => {
-            if (pull)
-              void copyNamedLink(pull.title, pull.html_url)
-                .then(() => toast.say("Link copied"))
-                .catch(() => toast.fail("Couldn’t copy the link"));
+            if (pull) copyPullLink(pull);
           },
         },
         {
@@ -1378,9 +1375,14 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </>
       ) : null}
       {!branch && pull ? (
-        <IconButton label="Open on GitHub" onClick={() => safeOpenUrl(pull.html_url)}>
-          <ExternalLink className="size-4" strokeWidth={1.75} />
-        </IconButton>
+        <>
+          <IconButton label="Copy PR link" onClick={() => copyPullLink(pull)}>
+            <Link2 className="size-4" strokeWidth={1.75} aria-hidden="true" />
+          </IconButton>
+          <IconButton label="Open on GitHub" onClick={() => safeOpenUrl(pull.html_url)}>
+            <ExternalLink className="size-4" strokeWidth={1.75} />
+          </IconButton>
+        </>
       ) : null}
       {!branch && pull ? (
         <MoreMenu
