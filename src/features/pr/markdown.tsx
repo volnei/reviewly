@@ -79,7 +79,7 @@ export function Markdown({
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeRaw, [rehypeSanitize, schema]]}
-        components={{ a: A, img: Img, table: Table, pre: renderMermaid ? DocumentPre : undefined }}
+        components={{ a: A, img: Img, table: Table, ...(renderMermaid ? { pre: DocumentPre } : {}) }}
         urlTransform={resolveUrl ? (url, key, node) => defaultUrlTransform(resolveUrl(url, key, node) ?? url) : undefined}
       >
         {children}
