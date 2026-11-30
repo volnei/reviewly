@@ -613,6 +613,64 @@ tr[data-current] > td {
   background: var(--raise) !important;
 }
 
+/* Black reading surfaces keep unchanged code rows black on OLED displays. */
+:root[data-theme="oled"] {
+  --void: #000;
+  --rail: #080808;
+  --desk: #080808;
+  --page: #000;
+  --card-surface: #101010;
+  --raise: #202020;
+  --sink: #000;
+  --ink: #ededed;
+  --ink-2: #bdbdbd;
+  --ink-3: #999;
+  --workspace: #d2d2d2;
+  --workspace-soft: #242424;
+  --popover: #141414;
+  --primary-foreground: #080808;
+  --muted: #171717;
+  --accent: #242424;
+  --hair: rgba(255, 255, 255, 0.11);
+  --edge: rgba(255, 255, 255, 0.2);
+}
+
+:root[data-theme="darcula"] {
+  --void: #282828;
+  --rail: #313335;
+  --desk: #3c3f41;
+  --page: #2b2b2b;
+  --card-surface: #37393b;
+  --raise: #464a4c;
+  --sink: #242424;
+  --ink: #dbdde0;
+  --ink-2: #c2c6cb;
+  --ink-3: #a6abb0;
+  --workspace: #9bbfe3;
+  --workspace-soft: #304153;
+  --popover: #363839;
+  --primary-foreground: #262626;
+  --muted: #37393b;
+  --accent: #474b50;
+  --add: #8bbf77;
+  --del: #e59489;
+  --hair: rgba(234, 239, 246, 0.1);
+  --edge: rgba(234, 239, 246, 0.19);
+}
+
+:root[data-theme="darcula"] :is(.token.keyword, .token.atrule, .token.important) {
+  color: #e29a5b;
+}
+:root[data-theme="darcula"] :is(.token.string, .token.char, .token.regex) {
+  color: #a5c261;
+}
+:root[data-theme="darcula"] :is(.token.number, .token.boolean, .token.builtin) {
+  color: #8dbde2;
+}
+:root[data-theme="darcula"] :is(.token.function, .token.function-variable) {
+  color: #ffc66d;
+}
+
 /* ── Light: the same steps on paper. Chosen from Settings → Appearance, or the
    system; `data-theme` on <html>. Cards sit one step above their ground here
    too, which on paper means whiter. Tertiary ink stays ≥ 4.5:1 on the page. */
@@ -1928,10 +1986,10 @@ mark.dm {
 }
 
 /* Pull requests: one task per tab, details available on demand. */
-.pr-v2 > header {
+.pr-v2 .pr-review-header {
   padding: 20px 28px 14px;
 }
-.pr-v2 > header h1 {
+.pr-v2 .pr-review-header h1 {
   font-size: 20px;
   line-height: 1.4;
   font-weight: 500;
@@ -1951,10 +2009,6 @@ mark.dm {
   color: var(--workspace);
   background: var(--workspace-soft);
   font-size: 11px;
-}
-.pr-review-progress {
-  margin-left: auto;
-  color: var(--ink-2);
 }
 .pr-metadata {
   margin-top: 10px;
@@ -2117,15 +2171,12 @@ mark.dm {
   opacity: 0.3;
 }
 @media (max-width: 800px) {
-  .pr-v2 > header {
+  .pr-v2 .pr-review-header {
     padding: 16px 20px 10px;
   }
   .pr-tabs {
     gap: 18px;
     padding-inline: 20px;
-  }
-  .pr-review-progress {
-    margin-left: 0;
   }
 }
 
@@ -6161,6 +6212,9 @@ html[data-reduce-motion] .workspace-idea-icon::after {
     color-mix(in srgb, #aab1b8 3%, transparent) 46%,
     transparent 74%
   );
+}
+:root[data-theme="oled"] .app-stage::after {
+  display: none;
 }
 :root:is([data-theme="light"], [data-theme="clouds"]) .app-stage::after {
   background: radial-gradient(

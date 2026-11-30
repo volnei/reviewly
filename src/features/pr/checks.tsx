@@ -5,6 +5,7 @@ import { describeError, describeRecovery } from "@/effect/errors";
 import { run, useEffectQuery } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { GitHub, type PrRef } from "@/effect/services/GitHub";
+import { usePrefs } from "@/effect/services/Prefs";
 import { safeOpenUrl } from "@/lib/ui";
 import { cn } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
@@ -318,6 +319,7 @@ function CheckRow({
   const [open, setOpen] = useState(false);
   const [queued, setQueued] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const rerunsEnabled = usePrefs((prefs) => prefs.actionsReruns);
   useEffect(() => {
     if (r.status !== "completed") setQueued(false);
   }, [r.status]);
@@ -344,7 +346,7 @@ function CheckRow({
   // Re-run as narrowly as the check allows, never the whole suite: one Actions
   // job; else that run's failed jobs; else the single check.
   const rerun = async () => {
-    if (queued || rerunning) return;
+    if (!rerunsEnabled || queued || rerunning) return;
     setRerunning(true);
     const s = scope(r);
     try {
@@ -396,7 +398,7 @@ function CheckRow({
           {r.status === "completed" ? durationText(r) : durationTextAt(r, now)}
         </span>
         <div className="check-row-actions">
-          {r.status === "completed" ? (
+          {rerunsEnabled && r.status === "completed" ? (
             <IconButton
               label={queued ? `Re-run queued for ${r.name}` : `Re-run ${r.name}`}
               disabled={queued || rerunning}

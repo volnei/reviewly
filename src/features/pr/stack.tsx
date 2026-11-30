@@ -13,12 +13,12 @@ import { useCallback, useMemo } from "react";
  * requests where each one's base is the head of the one below. Read from the
  * stacks API, never guessed from branch names.
  */
-export function useStack(prRef: PrRef, origin: PrOrigin) {
+export function useStack(prRef: PrRef, origin: PrOrigin, enabled = true) {
   const navigate = useNavigate();
   const q = useEffectQuery(
     ["stack", prRef.owner, prRef.repo, prRef.number],
     Effect.flatMap(GitHub, (g) => g.stack(prRef)),
-    { staleTime: 60_000 },
+    { staleTime: 60_000, enabled },
   );
   const stack = q.data ?? null;
   const layers = stack?.pull_requests ?? [];

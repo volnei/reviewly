@@ -22,7 +22,7 @@ import {
 import type { ReviewEvent } from "@/effect/services/GitHub";
 import { cn } from "@/lib/utils";
 
-import type { Draft } from "./thread";
+import { Composer, type Draft } from "./thread";
 
 const EVENTS: ReadonlyArray<{ value: ReviewEvent; label: string; verb: string }> = [
   { value: "COMMENT", label: "Comment", verb: "Comment" },
@@ -31,7 +31,7 @@ const EVENTS: ReadonlyArray<{ value: ReviewEvent; label: string; verb: string }>
 ];
 
 /** Opens the review composer; the verdict belongs inside that dialog, beside its consequences. */
-export function SubmitReviewButton({ onOpen, drafts }: { onOpen: () => void; drafts: number }) {
+export function SubmitReviewButton({ onOpen, drafts, local }: { onOpen: () => void; drafts: number; local?: boolean }) {
   return (
     <Button
       variant="ghost"
@@ -40,7 +40,7 @@ export function SubmitReviewButton({ onOpen, drafts }: { onOpen: () => void; dra
       onClick={onOpen}
       className="pr-header-action pr-submit-review"
     >
-      Submit review
+      {local ? "Review drafts" : "Submit review"}
       {drafts ? (
         <span className="pr-submit-review-count tnum" aria-label={`${drafts} draft comments`}>
           {drafts}
@@ -64,6 +64,10 @@ export function SubmitDialog({
   onSubmit,
   onDiscardDraft,
   onJumpDraft,
+  onEditDraft,
+  onPlaceDraft,
+  onCopyDrafts,
+  local = false,
   confirm,
   body,
   onBodyChange,
@@ -77,20 +81,27 @@ export function SubmitDialog({
   busy: boolean;
   onOpenChange: (o: boolean) => void;
   onEvent: (e: ReviewEvent) => void;
-  onSubmit: (body: string) => void;
+  onSubmit: (body: string, selected: ReadonlySet<string>) => void;
   onDiscardDraft: (key: string) => void;
+  onEditDraft?: (key: string, body: string) => void;
+  onPlaceDraft?: (key: string) => void;
+  onCopyDrafts?: () => void;
+  local?: boolean;
   /** A draft in the list, clicked: the read scrolls to its line. */
   onJumpDraft?: (d: Draft) => void;
   /** Settings: one more step before anything goes up. */
   confirm?: boolean;
 }) {
   const verb = EVENTS.find((e) => e.value === event)?.verb ?? "Send";
-  const canSend = event !== "COMMENT" || body.trim().length > 0 || drafts.length > 0;
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [editing, setEditing] = useState<string | null>(null);
+  const selected = new Set(drafts.filter((draft) => !draft.needsPlacement && !excluded.has(draft.key)).map((draft) => draft.key));
+  const canSend = !local && (event !== "COMMENT" || body.trim().length > 0 || selected.size > 0);
   const [asking, setAsking] = useState(false);
   const send = () => {
     if (!canSend || busy) return;
     if (confirm) setAsking(true);
-    else onSubmit(body.trim());
+    else onSubmit(body.trim(), selected);
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -98,9 +109,11 @@ export function SubmitDialog({
         <DialogHeader>
           <DialogTitle className="text-[15px] font-medium text-ink">Your review</DialogTitle>
           <DialogDescription className="text-[12.5px] text-ink-3">
-            {drafts.length
-              ? `${drafts.length} draft comment${drafts.length > 1 ? "s" : ""} go up with it.`
-              : "No inline comments yet — a summary is enough."}
+            {local
+              ? "Your summary and inline comments are saved on this device."
+              : selected.size
+                ? `${selected.size} selected draft comment${selected.size === 1 ? "" : "s"} will be sent with your review.`
+                : "No inline comments selected."}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="grid gap-3 px-6">
@@ -127,6 +140,7 @@ export function SubmitDialog({
           </div>
           <textarea
             value={body}
+            aria-label="Review summary"
             onChange={(e) => onBodyChange(e.target.value)}
             autoFocus
             rows={5}
@@ -147,40 +161,72 @@ export function SubmitDialog({
             }}
           />
           {drafts.length ? (
-            <ul className="grid max-h-48 gap-1.5 overflow-y-auto scrollbar-thin">
+            <ul className="grid max-h-60 gap-1.5 overflow-y-auto scrollbar-thin">
               {drafts.map((d) => (
-                <li
-                  key={d.key}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 rounded-md bg-sink px-2.5 py-1.5 text-[12.5px]"
-                >
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    type="button"
-                    onClick={() => onJumpDraft?.(d)}
-                    className="min-w-0 text-left"
-                    title="Go to the line"
-                  >
-                    <p className="mono truncate text-[11.5px] text-ink-3">
-                      {d.path}:{d.startLine != null ? `${d.startLine}–${d.line}` : d.line}
-                    </p>
-                    <p className="truncate text-ink-2 hover:text-ink">{d.body}</p>
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    type="button"
-                    onClick={() => onDiscardDraft(d.key)}
-                    className="text-[12px] text-ink-3 hover:text-ink"
-                  >
-                    Discard
-                  </Button>
+                <li key={d.key} className="grid gap-1.5 rounded-md bg-sink px-2.5 py-2 text-[12.5px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!local && !d.needsPlacement ? (
+                      <input
+                        type="checkbox"
+                        aria-label={`Include comment on ${d.path}:${d.line}`}
+                        checked={selected.has(d.key)}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setExcluded((current) => {
+                            const next = new Set(current);
+                            if (checked) next.delete(d.key);
+                            else next.add(d.key);
+                            return next;
+                          });
+                        }}
+                      />
+                    ) : null}
+                    <span className="mono text-[11.5px] text-ink-3">
+                      {d.path}:{d.startLine != null ? `${d.startLine}–${d.line}` : d.line} · {d.side === "L" ? "old" : "new"} side
+                    </span>
+                    {d.needsPlacement ? <span className="font-medium text-del">Needs placement</span> : null}
+                  </div>
+                  {editing === d.key && onEditDraft ? (
+                    <Composer
+                      initial={d.body}
+                      placeholder="Draft comment"
+                      submitLabel="Save edit"
+                      onSubmit={(body) => { onEditDraft(d.key, body); setEditing(null); }}
+                      onCancel={() => setEditing(null)}
+                    />
+                  ) : (
+                    <>
+                      <p className="selectable break-words whitespace-pre-wrap text-ink-2">{d.body}</p>
+                      <div className="flex flex-wrap gap-1">
+                        {d.needsPlacement && onPlaceDraft ? (
+                          <Button type="button" variant="ghost" size="sm" onClick={() => onPlaceDraft(d.key)}>
+                            Place on diff
+                          </Button>
+                        ) : !d.needsPlacement && onJumpDraft ? (
+                          <Button type="button" variant="ghost" size="sm" onClick={() => onJumpDraft(d)}>
+                            Go to line
+                          </Button>
+                        ) : null}
+                        {onEditDraft ? (
+                          <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(d.key)}>
+                            Edit
+                          </Button>
+                        ) : null}
+                        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => onDiscardDraft(d.key)}>
+                          Discard
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>
           ) : null}
         </DialogPanel>
         <DialogFooter className="px-6 pb-5">
+          {local && drafts.length && onCopyDrafts ? (
+            <Button type="button" variant="ghost" size="sm" onClick={onCopyDrafts}>Copy inline comments</Button>
+          ) : null}
           <Button
             variant="ghost"
             size="sm"
@@ -188,9 +234,9 @@ export function SubmitDialog({
             onClick={() => onOpenChange(false)}
             className="h-8 rounded-md px-3 text-[12.5px] text-ink-2 hover:bg-raise"
           >
-            Not yet
+            {local ? "Done" : "Not yet"}
           </Button>
-          <Button
+          {!local ? <Button
             variant="default"
             size="sm"
             type="button"
@@ -201,7 +247,7 @@ export function SubmitDialog({
             className="h-8 rounded-md px-3.5 text-[12.5px]"
           >
             {busy ? "Sending…" : verb}
-          </Button>
+          </Button> : null}
         </DialogFooter>
       </DialogPopup>
       <AlertDialog open={asking} onOpenChange={setAsking}>
@@ -211,8 +257,8 @@ export function SubmitDialog({
               {verb}?
             </AlertDialogTitle>
             <AlertDialogDescription className="text-[12.5px] text-ink-3">
-              {drafts.length
-                ? `${drafts.length} inline comment${drafts.length === 1 ? "" : "s"} and your summary go up as one review.`
+              {selected.size
+                ? `${selected.size} inline comment${selected.size === 1 ? "" : "s"} and your summary go up as one review.`
                 : "Your summary goes up as a review."}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -224,9 +270,10 @@ export function SubmitDialog({
               variant="default"
               size="sm"
               type="button"
+              disabled={!canSend || busy}
               onClick={() => {
                 setAsking(false);
-                onSubmit(body.trim());
+                if (canSend && !busy) onSubmit(body.trim(), selected);
               }}
               className="h-8 rounded-md px-3.5 text-[12.5px]"
             >

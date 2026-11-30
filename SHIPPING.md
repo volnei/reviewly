@@ -1,5 +1,21 @@
 # Shipping Reviewly
 
+## Fork release provenance
+
+Before cutting a release, enable **Release immutability** in the repository’s GitHub settings. Configure `TAURI_SIGNING_PUBLIC_KEY` as a repository variable and store the matching Tauri private signing key and its password in the release secrets. The workflow writes the repository-specific updater endpoint into each release build.
+
+Push the version tag or dispatch the release workflow at the tagged commit. The platform builds attest their local artifacts. The final job renames the draft assets, writes the updater manifest, downloads the draft files back, and verifies the manifest, binaries, and signature files against the workflow’s attestations. Publish the draft after that job succeeds.
+
+After download, pass the released source commit SHA and repository to the verification command:
+
+```sh
+repo=volnei/reviewly
+gh attestation verify "./Reviewly-$version-linux.rpm" --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/release.yml" \
+  --source-digest "$release_commit"
+```
+
+
 What it takes to go from "runs on my machine" to "a build people can install and update."
 The app code is ready; the remaining work is **credentials + infra that only you can do**
 (Apple cert, an update-signing key, hosting). This is the runway.

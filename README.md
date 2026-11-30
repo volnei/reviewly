@@ -85,6 +85,14 @@ Reviewly keeps inline comments in a per-PR draft that survives navigation and re
 
 Keyboard navigation is available across lists and the review workspace. Press `?` in the app for the complete shortcut sheet.
 
+### Review a branch before opening a PR
+
+In the direct-download or source build, connect a local repository, open it in Reviewly, and choose **Review a branch**. Choose a source branch and a base. The comparison opens in the usual review workspace with the file tree, diffs, viewed-file tracking, and inline draft comments.
+
+**Ask AI** and **Guided review** give your configured agent the current inline drafts, including paths and line positions. **Copy inline comments** puts that context on the clipboard for an agent you run separately. GitHub receives drafts only when you submit your review.
+
+Once a matching pull request opens, find and confirm it from the branch workspace. Reviewly moves the drafts into the PR review and flags any whose original lines cannot be located confidently. You can place those on the current diff and choose which comments to submit.
+
 ### Let AI help without choosing your AI for you
 
 Reviewly supports three complementary workflows:
@@ -119,6 +127,14 @@ Custom review instructions can encode project conventions once and apply them to
 | Organization review queue | — | Included |
 
 Hobby works without a Reviewly account. Teams signs in separately and uses the Reviewly Teams service only for organization membership, billing and review-coordination metadata. Source code and diffs remain between the desktop app, GitHub and the AI provider you choose.
+
+## GitHub sign-in and permissions
+
+For selected repositories on GitHub.com, choose **Use a repository-scoped token** and [create a fine-grained personal access token](https://github.com/settings/personal-access-tokens/new). Select the intended repositories. Start with **Contents: read** and **Pull requests: read**. Grant **Pull requests: write** to submit reviews, **Issues: write** for issue comments or labels, and **Checks: read** plus **Actions: read** if you need check and job details. Features such as account-wide notifications can require a different credential.
+
+Check reruns are off until enabled in **Settings → Review**. For Actions reruns, grant **Actions: write** only on the selected repositories and ensure your GitHub account can rerun their workflows. The GitHub device flow requests broad repository access and does not request permission to edit workflow files. The GitHub CLI option inherits that CLI credential’s existing permissions.
+
+To migrate an older device-flow grant, sign out, revoke the Reviewly grant in [GitHub’s authorized OAuth apps](https://github.com/settings/applications), then sign in with the repository-scoped token. Signing out removes the local copy.
 
 ## GitHub Enterprise Server
 

@@ -691,7 +691,7 @@ const localTree = {
     { path: "notes.txt", status: "?" },
   ] as Array<{ path: string; status: string }>,
 };
-let localBranches = ["main", localTree.branch, "marina/idempotency-keys"];
+let localBranches = ["main", localTree.branch, "marina/idempotency-keys", "marina/batch"];
 let fixturePrNumber = 2190;
 let fixtureApplyNumber = 0;
 let fixtureSpecCreated = false;
@@ -1163,9 +1163,11 @@ const commands: Record<string, Handler> = {
     });
     if (full !== "acme/ledger-api") return [];
     return [
-      mk(2184, "Add idempotency keys to payment intents", marina, 2, {
-        labels: ["payments"],
-      }),
+      {
+        ...mk(2184, pull.title, marina, 2, { labels: ["payments"] }),
+        head: pull.head,
+        base: pull.base,
+      },
       mk(2190, "Retry path returns the first intent", marina, 1.5, {
         labels: ["payments"],
       }),
@@ -1182,7 +1184,11 @@ const commands: Record<string, Handler> = {
         state: "closed",
         merged: "2026-10-01T10:00:00Z",
       }),
-      mk(2141, "Experiment: batch intents", marina, 9, { state: "closed" }),
+      {
+        ...mk(2141, "Experiment: batch intents", marina, 9, { state: "closed" }),
+        head: { ...pull.head, ref: "marina/batch", label: "acme:marina/batch" },
+        base: pull.base,
+      },
     ];
   },
   monorepo_workspace: () => ({
@@ -1681,6 +1687,25 @@ const commands: Record<string, Handler> = {
   git_log: () => localLog,
   git_show: () => `${localPatch("src/metrics/retry.ts")}\n${localPatch("src/payments/Retry.ts")}`,
   git_branches: () => ({ current: localTree.branch, all: localBranches }),
+  git_branch_review_refs: () => ({
+    current: `refs/heads/${localTree.branch}`,
+    defaultBase: "refs/heads/main",
+    refs: localBranches.map((name) => `refs/heads/${name}`),
+    remotes: [{ name: "origin", url: "git@github.com:acme/ledger-api.git", pushUrl: "git@github.com:acme/ledger-api.git" }],
+  }),
+  git_branch_review_revision: ({ head, base }) => ({
+    headSha: head === `refs/heads/${pull.head.ref}` ? pull.head.sha : "a".repeat(40),
+    baseSha: base === "refs/heads/main" ? pull.base.sha : "b".repeat(40),
+  }),
+  git_branch_review: ({ head, base }) => ({
+    headSha: String(head).startsWith("refs/") ? head === `refs/heads/${pull.head.ref}` ? pull.head.sha : "a".repeat(40) : String(head),
+    baseSha: String(base).startsWith("refs/") ? base === "refs/heads/main" ? pull.base.sha : "b".repeat(40) : String(base),
+    mergeBase: pull.base.sha,
+    files,
+  }),
+  git_branch_review_file: ({ file }) =>
+    Array.from({ length: 160 }, (_, i) => `// ${String(file).split("/").pop()} line ${i + 1}`).join("\n"),
+
   git_checkout: ({ branch }) => {
     localTree.branch = String(branch);
     return {};
@@ -1831,7 +1856,6 @@ const commands: Record<string, Handler> = {
     { id: "zed", label: "Zed", isDefault: false, iconDataUrl: null },
   ],
   open_local_editor: () => ({}),
-  gh_resolve_conflicts_ai: () => "resolved",
   gh_prepare_pr_autofix: () => undefined,
   git_unmerged_files: () => [],
   git_abort_merge: () => undefined,
@@ -1883,6 +1907,13 @@ const commands: Record<string, Handler> = {
     })),
   }),
   gh_list_repos: () => ["acme/ledger-api", "acme/web", "acme/infra", "sam/reviewly"],
+  gh_branch_review_pulls: ({ head, base }) => head === pull.head.ref && base === pull.base.ref
+    ? [{
+      ...pull,
+      head: { ...pull.head, repo: { full_name: "acme/ledger-api" } },
+      base: { ...pull.base, repo: { full_name: "acme/ledger-api" } },
+    }]
+    : [],
   gh_get_pull: () => ({ ...pull, ...pullPatch }),
   gh_list_pull_files: () => files,
   gh_list_review_comments: () => reviewComments,
@@ -1943,6 +1974,10 @@ const commands: Record<string, Handler> = {
   set_start_in_tray: () => null,
   set_app_icon: () => null,
   ai_available: (a) => a.provider === "claude",
+  ai_codex_models: () => [],
+  ai_key_status: () => false,
+  ai_key_set: () => null,
+  ai_key_clear: () => null,
   ai_stream: (a) => {
     const key = String(a.key),
       prompt = String(a.prompt);

@@ -78,6 +78,7 @@ async function openChatWindow(ref: PrRef): Promise<void> {
 export function AskPanel({
   prKey,
   prRef,
+  localBranch = false,
   context,
   cwd,
   instructions,
@@ -89,6 +90,7 @@ export function AskPanel({
 }: {
   prKey: string;
   prRef: PrRef;
+  localBranch?: boolean;
   context: string;
   /** The local clone the model works in, when there is one. */
   cwd: string | null;
@@ -261,7 +263,7 @@ export function AskPanel({
             <Trash2 className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
-        {mode !== "window" && isNative() ? (
+        {!localBranch && mode !== "window" && isNative() ? (
           <IconButton
             size={6}
             label="Open in its own window"
@@ -283,9 +285,11 @@ export function AskPanel({
         {messages.length === 0 && !ai.running ? (
           <div className="grid gap-1.5">
             <p className="mb-1 text-[12.5px] text-ink-3">
-              It reads the same diff you do. Nothing is posted until you say so.
+              {localBranch
+                ? "The agent reads this branch diff and your saved inline comments."
+                : "It reads the same diff you do. Nothing is posted until you say so."}
             </p>
-            {STARTERS.map((s) => (
+            {(localBranch ? ["Read my inline comments", ...STARTERS] : STARTERS).map((s) => (
               <button
                 key={s}
                 type="button"
@@ -574,10 +578,10 @@ export function AskDrawer({
         <DialogPrimitive.Backdrop className="fixed inset-0 z-40 bg-black/28 transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none" />
         <DialogPrimitive.Popup className="fixed top-3 right-3 bottom-3 z-50 overflow-hidden rounded-xl border border-edge bg-desk shadow-[0_20px_64px_rgba(0,0,0,0.38)] outline-none transition-transform duration-200 data-ending-style:translate-x-[calc(100%+1rem)] data-starting-style:translate-x-[calc(100%+1rem)] motion-reduce:transition-none">
           <DialogPrimitive.Title className="sr-only">
-            Ask about this pull request
+            {panel.localBranch ? "Ask about this branch" : "Ask about this pull request"}
           </DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">
-            Ask the configured model questions about the current pull request.
+            {panel.localBranch ? "Ask the configured model about the branch comparison and local comments." : "Ask the configured model about the pull request."}
           </DialogPrimitive.Description>
           <AskPanel
             {...panel}

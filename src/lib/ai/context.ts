@@ -34,12 +34,12 @@ export function buildReviewContext(
   detail: PullDetail,
   files: PullFile[],
   repoKey: string,
-  number: number,
+  number: number | undefined,
 ): string {
   const d = detail;
   const head = [
-    `Pull request ${repoKey}#${number}: ${d.title}`,
-    `Author: @${d.user.login}`,
+    number == null ? `Local branch comparison in ${repoKey}: ${d.title}` : `Pull request ${repoKey}#${number}: ${d.title}`,
+    ...(d.user.login ? [`Author: @${d.user.login}`] : []),
     `Branches: ${d.head.ref} → ${d.base.ref}`,
     `Changed files: ${d.changed_files ?? "?"} (+${d.additions ?? "?"} / -${d.deletions ?? "?"})`,
     "",

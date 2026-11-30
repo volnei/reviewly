@@ -19,8 +19,6 @@ export type FilesOrder = "path" | "layer" | "guided";
 interface Group {
   folder: string;
   files: S.PullFile[];
-  /** The folded tail: lockfiles, generated code, format-only changes. Dimmer, last. */
-  quiet?: boolean;
 }
 
 /** Folders you closed, per column, for the visit. */
@@ -98,14 +96,7 @@ export function FilesColumn({
     const q = filter.trim().toLowerCase();
     return q ? files.filter((f) => f.filename.toLowerCase().includes(q)) : files;
   }, [files, filter]);
-  const main = useMemo(() => shown.filter((f) => !reasons.has(f.filename)), [shown, reasons]);
-  const noise = useMemo(() => shown.filter((f) => reasons.has(f.filename)), [shown, reasons]);
-  const groups = useMemo(() => {
-    const gs = groupByFolder(main);
-    if (noise.length)
-      gs.push({ folder: "folded: lockfiles, generated, formatting", files: noise, quiet: true });
-    return gs;
-  }, [main, noise]);
+  const groups = useMemo(() => groupByFolder(shown), [shown]);
   const [, bump] = useState(0);
   const closed = closedFolders.get(files.map((f) => f.filename).join("|")) ?? new Set<string>();
   const toggleFolder = (folder: string) => {
@@ -221,7 +212,7 @@ export function FilesColumn({
                   setFilter("");
                   (e.target as HTMLInputElement).blur();
                 }
-                if (e.key === "Enter" && main[0]) onSelect(main[0].filename);
+                if (e.key === "Enter" && shown[0]) onSelect(shown[0].filename);
               }}
             />
             <Kbd className="absolute top-1/2 right-1.5 z-10 h-4 min-w-0 -translate-y-1/2 bg-transparent px-1 text-[9.5px] text-ink-3">
@@ -286,7 +277,7 @@ export function FilesColumn({
                         threads={threadsByPath.get(f.filename) ?? 0}
                         drafts={draftsByPath.get(f.filename) ?? 0}
                         current={f.filename === current}
-                        quiet={g.quiet}
+                        quiet={reasons.has(f.filename)}
                         reason={reasons.get(f.filename) ?? null}
                         onSelect={() => onSelect(f.filename)}
                       />
@@ -312,7 +303,5 @@ function groupByFolder(files: ReadonlyArray<S.PullFile>): Group[] {
     g.push(f);
     m.set(folder, g);
   }
-  return [...m.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([folder, fs]) => ({ folder, files: fs }));
+  return [...m].map(([folder, files]) => ({ folder, files }));
 }

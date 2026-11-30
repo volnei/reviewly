@@ -16,6 +16,7 @@ import { age } from "@/features/list/row";
 import { githubLinkMarkdown } from "@/lib/pr-links";
 import { cn } from "@/lib/utils";
 
+import type { DraftAnchor } from "./branch-review";
 import { Markdown } from "./markdown";
 import type { Thread } from "./model";
 import { Reactions } from "./reactions";
@@ -241,6 +242,8 @@ export function ThreadView({
 }
 
 export interface Draft {
+  readonly anchor?: DraftAnchor;
+  readonly needsPlacement?: boolean;
   readonly key: string;
   readonly path: string;
   readonly side: "L" | "R";

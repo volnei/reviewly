@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { Effect, Fiber, Schema, Stream } from "effect";
-import { useEffect } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useAppearance, zoomBy, zoomReset } from "@/app/appearance";
 import { useClipboardSniff } from "@/app/clipboard-sniff";
@@ -13,7 +13,9 @@ import { overlays, useOverlays } from "@/app/overlays";
 import { Palette } from "@/app/palette";
 import { usePrSync } from "@/app/pr-sync";
 import { Rail } from "@/app/rail";
+import { ReviewTabs } from "@/app/review-tabs";
 import { isChatWindow, VIEW_PATHS } from "@/app/router";
+import { settingsCategoryStore } from "@/app/settings-navigation";
 import { useTeamsPlan } from "@/app/teams-billing";
 import { TitleBar } from "@/app/title-bar";
 import { toast } from "@/app/toast";
@@ -23,6 +25,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { run, runtime } from "@/effect/runtime";
 import { DependabotDone, Viewer } from "@/effect/schema";
+import { Ai } from "@/effect/services/Ai";
 import { AppSettings } from "@/effect/services/AppSettings";
 import { Auth, authStore, useAuth } from "@/effect/services/Auth";
 import { prefsStore, usePrefs } from "@/effect/services/Prefs";
@@ -72,7 +75,62 @@ function useTeamsThemeEntitlement() {
   }, [appearance, teamsPlan]);
 }
 
+const SettingsContent = lazy(() =>
+  import("@/screens/settings").then(({ SettingsContent }) => ({ default: SettingsContent })),
+);
+
 function MainShell() {
+  const navigate = useNavigate();
+  const router = useRouter();
+  const { href, pathname } = useRouterState({ select: (s) => s.location });
+  const firstRun = pathname === "/first-run";
+  const [settingsOrigin, setSettingsOrigin] = useState<string | null>(null);
+  const settingsOverlay = settingsOrigin === href && !firstRun;
+  const settingsActive = settingsOverlay || pathname === "/settings";
+  const workspaceContent = useRef<HTMLDivElement>(null);
+  const settingsContent = useRef<HTMLElement>(null);
+
+  const toggleSettings = useCallback(() => {
+    if (firstRun) return;
+    if (pathname === "/settings") {
+      if (router.history.canGoBack()) router.history.back();
+      else void navigate({ to: prefsStore.get().landing === "home" ? "/" : "/inbox", replace: true });
+      return;
+    }
+    setSettingsOrigin((origin) => origin === href ? null : href);
+  }, [firstRun, href, navigate, pathname, router.history]);
+
+  useEffect(() => {
+    setSettingsOrigin((origin) => origin === href ? origin : null);
+  }, [href]);
+
+  useLayoutEffect(() => {
+    if (workspaceContent.current) workspaceContent.current.inert = settingsOverlay;
+    if (settingsOverlay) settingsContent.current?.focus({ preventScroll: true });
+  }, [settingsOverlay]);
+  useEffect(() => {
+    let mounted = true;
+    void run(Effect.flatMap(Ai, (ai) => ai.migrateLegacyKey))
+      .then(() => {
+        if (mounted && prefsStore.get().ai.keyNeedsRotation) {
+          toast.act(
+            "Rotate your old AI API key",
+            "Open Settings",
+            () => {
+              settingsCategoryStore.set("assistant");
+              void navigate({ to: "/settings" });
+            },
+            "The old key was stored in plain text. Rotate it with your provider.",
+          );
+        }
+      })
+      .catch((error) => {
+        if (mounted) toast.fail("Could not move the old AI API key", error);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [navigate]);
   useAuthBootstrap();
   useBackendSettingsSync();
   usePrSync();
@@ -84,10 +142,9 @@ function MainShell() {
   useTeamsThemeEntitlement();
   useUpdater();
   useWhatsNew();
-  useGlobalKeys();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  useDocumentTitle(pathname);
-  const firstRun = pathname === "/first-run";
+  useGlobalKeys(settingsOverlay);
+  useDocumentTitle(settingsActive ? "/settings" : pathname);
+  const mainNavigationHidden = usePrefs((prefs) => prefs.mainNavigationHidden);
   const over = useOverlays();
   return (
     <TooltipProvider delay={300}>
@@ -96,15 +153,42 @@ function MainShell() {
           <a className="skip-link" href="#stage">
             Skip to content
           </a>
-          <TitleBar />
+          <TitleBar
+            mainNavigationHidden={mainNavigationHidden}
+            settingsActive={settingsActive}
+            onToggleSettings={firstRun ? undefined : toggleSettings}
+            onToggleMainNavigation={
+              firstRun
+                ? undefined
+                : () => prefsStore.update((prefs) => ({
+                    ...prefs,
+                    mainNavigationHidden: !prefs.mainNavigationHidden,
+                  }))
+            }
+          />
+          {!firstRun ? <ReviewTabs href={href} onSelect={() => setSettingsOrigin(null)} /> : null}
           <div className="app-workspace flex min-h-0 flex-1">
-            {firstRun ? null : <Rail />}
+            {!firstRun && !mainNavigationHidden ? <Rail /> : null}
             <main
               id="stage"
               className="app-stage relative min-w-0 flex-1 overflow-hidden"
               tabIndex={-1}
             >
-              <Outlet />
+              <div ref={workspaceContent} className="h-full">
+                <Outlet />
+              </div>
+              {settingsOverlay ? (
+                <section
+                  ref={settingsContent}
+                  aria-label="Settings"
+                  tabIndex={-1}
+                  className="absolute inset-0 z-10 bg-page outline-none"
+                >
+                  <Suspense fallback={null}>
+                    <SettingsContent />
+                  </Suspense>
+                </section>
+              ) : null}
             </main>
           </div>
         </div>
@@ -318,7 +402,7 @@ function useNativeChrome() {
 }
 
 /** ⌘1–6 views, ⌘, settings; the rest goes to the screen's scope. */
-function useGlobalKeys() {
+function useGlobalKeys(settingsOverlay: boolean) {
   const navigate = useNavigate();
   const teamsPlan = useTeamsPlan();
   useEffect(() => {
@@ -391,9 +475,9 @@ function useGlobalKeys() {
         }
         pendingG = 0;
       }
-      if (dispatchScopes(e)) e.preventDefault();
+      if (!settingsOverlay && dispatchScopes(e)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate, teamsPlan]);
+  }, [navigate, settingsOverlay, teamsPlan]);
 }

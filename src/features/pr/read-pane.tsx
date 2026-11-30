@@ -1,6 +1,6 @@
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Effect } from "effect";
-import { Check, Copy, ExternalLink, Link2 } from "lucide-react";
+import { Check, ChevronRight, Copy, ExternalLink, Link2 } from "lucide-react";
 import {
   type MutableRefObject,
   type ReactNode,
@@ -15,9 +15,11 @@ import {
 import { toast } from "@/app/toast";
 import { IconButton } from "@/components/icon-button";
 import { TabsPanel } from "@/components/ui/tabs";
+import { type FileFold, getReview, type ReviewScroll, type ReviewView, updateReview } from "@/features/pr/review-state";
 import { useEffectQuery } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { githubWebUrl } from "@/effect/services/Auth";
+import { Git } from "@/effect/services/Git";
 import { GitHub, type PrRef } from "@/effect/services/GitHub";
 import { age } from "@/features/list/row";
 import { linesText } from "@/lib/diff";
@@ -75,17 +77,23 @@ export interface Since {
  * checks (one line, folded) → every file's diff with its threads under the
  * lines they are about. Nothing sits beside the code unless asked.
  */
-export type PrView = "overview" | "files" | "guided" | "discussion" | "commits" | "checks";
+export type PrView = ReviewView;
+const scrollPositionsInSession = new Map<string, ReviewScroll>();
 
 export interface ReadNavigation {
   jumpToFile: (path: string, align?: "start" | "center") => void;
   jumpToLine: (path: string, side: "L" | "R", line: number, onReveal?: () => void) => void;
   positionOf: (path: string, side?: "L" | "R", line?: number) => number | null;
   stepHunk: (direction: number) => void;
+  toggleViewed: (path: string) => void;
 }
 
 export function ReadPane({
+  header,
   view,
+  reviewKey,
+  localBranch = false,
+  localBaseSha,
   onShowFiles,
   pull,
   files,
@@ -109,9 +117,13 @@ export function ReadPane({
   onResolve,
   onComment,
   onClosePull,
-  onMarkRead,
+  fileFolds,
+  onFileStateChange,
+  autoMarkViewedOnScroll,
   viewed,
   scrollRef,
+  restoreSession,
+  reviewReady,
   guided,
   showGuided,
   provider,
@@ -119,7 +131,6 @@ export function ReadPane({
   stepActions,
   onDraftTour,
   since,
-  onFileEnd,
   prRef,
   ops,
   canEdit,
@@ -144,7 +155,11 @@ export function ReadPane({
   navigationRef,
   onCurrentFile,
 }: {
+  header: ReactNode;
   view: PrView;
+  reviewKey?: string;
+  localBranch?: boolean;
+  localBaseSha?: string;
   onShowFiles: () => void;
   pull: S.PullDetail;
   files: ReadonlyArray<S.PullFile>;
@@ -169,9 +184,13 @@ export function ReadPane({
   onResolve: (thread: Thread, resolve: boolean) => Promise<void>;
   onComment: (body: string) => Promise<void>;
   onClosePull?: () => void | Promise<void>;
-  onMarkRead: (path: string) => void;
+  fileFolds?: Readonly<Record<string, FileFold>>;
+  onFileStateChange: (path: string, open: boolean, viewed: boolean) => void;
+  autoMarkViewedOnScroll: boolean;
   viewed: ReadonlySet<string>;
   scrollRef: React.RefObject<HTMLDivElement>;
+  restoreSession: boolean;
+  reviewReady: boolean;
   guided: Guided;
   /** The banner shows in Guided order, and whenever a plan already exists. */
   showGuided: boolean;
@@ -182,8 +201,6 @@ export function ReadPane({
   /** Every stop's comment into the review at once. */
   onDraftTour?: () => void;
   since: Since | null;
-  /** Called once a file's end has been on screen with its start scrolled past — if the reader wants that. */
-  onFileEnd?: (path: string) => void;
   prRef: PrRef;
   ops: CommentOps;
   /** The author can edit the title and the description in place. */
@@ -213,7 +230,7 @@ export function ReadPane({
   /** The local clone, for definitions and blame. */
   clone: string | null;
   onOpenFile: (file: string) => void;
-  onCommitPr: (number: number) => void;
+  onCommitPr?: (number: number) => void;
   briefingReach: BriefingReach | null;
   onOpenBriefing: () => void;
   onJumpFile: (path: string) => void;
@@ -221,25 +238,80 @@ export function ReadPane({
   navigationRef: MutableRefObject<ReadNavigation | null>;
   onCurrentFile: (path: string | null) => void;
 }) {
-  const positions = useRef(new Map<string, number>());
-  const scrollKey = `${prRef.owner}/${prRef.repo}#${pull.number}:${view}`;
-  useLayoutEffect(() => {
-    const root = scrollRef.current;
-    if (root) root.scrollTop = positions.current.get(scrollKey) ?? 0;
-  }, [scrollKey, scrollRef]);
+  const comparisonKey = reviewKey ?? `${prRef.owner}/${prRef.repo}#${pull.number}`;
+  const scrollKey = `${comparisonKey}:${view}`;
+  const viewportKey = localBranch ? `${scrollKey}:${pull.head.sha}:${pull.base.sha}` : scrollKey;
+  const restoredKey = useRef<string | null>(null);
+  const captureFrame = useRef<number>();
+  const storedPosition = () => {
+    const remembered = scrollPositionsInSession.get(scrollKey);
+    if (remembered || !restoreSession) return remembered;
+    const review = getReview(comparisonKey);
+    return review.scrollPositions?.[view] ??
+      ((view === "files" || view === "guided") && review.scrollTop != null
+        ? { top: review.scrollTop } : undefined);
+  };
+  const restoring = restoredKey.current !== viewportKey ? storedPosition() : undefined;
+  const pendingWrite = useRef<{ key: string; view: PrView; position: ReviewScroll } | null>(null);
+  const writeTimer = useRef<ReturnType<typeof setTimeout>>();
+  const flushPosition = useCallback(() => {
+    clearTimeout(writeTimer.current);
+    writeTimer.current = undefined;
+    const pending = pendingWrite.current;
+    pendingWrite.current = null;
+    if (!pending) return;
+    const { key, view, position } = pending;
+    updateReview(key, (review) => {
+      const previous = review.scrollPositions?.[view];
+      if (previous?.top === position.top && previous.file === position.file &&
+          previous.offset === position.offset) return review;
+      return { ...review, scrollPositions: { ...review.scrollPositions, [view]: position } };
+    });
+  }, []);
+  useEffect(() => {
+    window.addEventListener("pagehide", flushPosition);
+    return () => {
+      window.removeEventListener("pagehide", flushPosition);
+      if (captureFrame.current != null) cancelAnimationFrame(captureFrame.current);
+      flushPosition();
+    };
+  }, [flushPosition]);
+  useEffect(() => {
+    if (restoreSession) return;
+    clearTimeout(writeTimer.current);
+    writeTimer.current = undefined;
+    pendingWrite.current = null;
+  }, [restoreSession]);
   const steps = useMemo(() => guided.plan?.steps ?? [], [guided.plan]);
+  const headerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [listOffset, setListOffset] = useState(0);
   const fileIndex = useMemo(
     () => new Map(files.map((file, index) => [file.filename, index])),
     [files],
   );
+  const restoreIndex = restoring?.file == null ? undefined : fileIndex.get(restoring.file);
   const reasons = useMemo(
     () => files.map((file) => (hideNoise ? classify(file as unknown as PullFile) : null)),
     [files, hideNoise],
   );
-  const openFiles = useRef(new Map<string, boolean>());
-  const [, setOpenVersion] = useState(0);
+  const measuredSizes = useRef(new Map<string, number>());
+  const isFileOpen = useCallback(
+    (index: number) => {
+      const file = files[index];
+      const deleted = file.status === "removed";
+      if (deleted && !file.patch) return false;
+      const isViewed = viewed.has(file.filename);
+      const override = fileFolds?.[file.filename];
+      if (override?.viewed === isViewed) return override.open;
+      return !deleted && !isViewed && !reasons[index] && !shouldFoldLargeDiff(file);
+    },
+    [fileFolds, files, reasons, viewed],
+  );
+  const setFileOpen = useCallback((path: string, open: boolean, isViewed = viewed.has(path)) => {
+    measuredSizes.current.delete(path);
+    onFileStateChange(path, open, isViewed);
+  }, [onFileStateChange, viewed]);
   const [targetPath, setTargetPath] = useState<string | null>(null);
   const pinned = useMemo(() => {
     const indices = new Set<number>();
@@ -261,26 +333,32 @@ export function ReadPane({
     count: files.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => {
-      const file = files[index];
-      const reason = reasons[index];
-      const open = openFiles.current.get(file.filename) ?? (!reason && !shouldFoldLargeDiff(file));
-      return estimateFileHeight(file, !open) + 32;
+      return estimateFileHeight(files[index], !isFileOpen(index)) + 32;
     },
     getItemKey: (index) => files[index]?.filename ?? index,
     overscan: 2,
     scrollMargin: listOffset,
     rangeExtractor: (range) =>
-      [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),
+      [...new Set([
+        ...defaultRangeExtractor(range),
+        ...pinned,
+        ...(restoreIndex == null ? [] : [restoreIndex]),
+      ])].sort((a, b) => a - b),
     enabled: view === "files" || view === "guided",
   });
   const virtualItems = virtualizer.getVirtualItems();
-  const measuredSizes = useRef(new Map<number, number>());
-  for (const item of virtualItems) measuredSizes.current.set(item.index, item.size);
+  const fileView = view === "files" || view === "guided";
+  const top = virtualizer.scrollOffset ?? 0;
+  const currentItem = virtualItems.find((item) => item.end > top);
+  const currentIndex = currentItem?.index ?? (top <= listOffset ? 0 : files.length - 1);
+  const currentPath = files[currentIndex]?.filename ?? null;
+  for (const item of virtualItems) {
+    const file = files[item.index];
+    if (file) measuredSizes.current.set(file.filename, item.size);
+  }
   let geometryStart = listOffset;
   const fileGeometry = files.map((file, index) => {
-    const reason = reasons[index];
-    const open = openFiles.current.get(file.filename) ?? (!reason && !shouldFoldLargeDiff(file));
-    const size = measuredSizes.current.get(index) ?? estimateFileHeight(file, !open) + 32;
+    const size = measuredSizes.current.get(file.filename) ?? estimateFileHeight(file, !isFileOpen(index)) + 32;
     const geometry = { start: geometryStart, size, end: geometryStart + size };
     geometryStart += size;
     return geometry;
@@ -296,9 +374,57 @@ export function ReadPane({
     };
     measure();
     const observer = new ResizeObserver(measure);
+    if (headerRef.current) observer.observe(headerRef.current);
     if (list.parentElement) observer.observe(list.parentElement);
     return () => observer.disconnect();
   }, [scrollRef, view, files.length]);
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !reviewReady || restoredKey.current === viewportKey) return;
+    if (restoreIndex != null && !listOffset) return;
+    const frame = requestAnimationFrame(() => {
+      const file = restoreIndex == null ? null :
+        listRef.current?.querySelector<HTMLElement>(`[data-index="${restoreIndex}"]`);
+      restoredKey.current = viewportKey;
+      if (!file) {
+        root.scrollTop = restoring?.top ?? 0;
+        return;
+      }
+      const fileBounds = file.getBoundingClientRect();
+      const offset = Math.max(0, Math.min(restoring?.offset ?? 0, fileBounds.height - 1));
+      root.scrollTop += fileBounds.top - root.getBoundingClientRect().top + offset;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [listOffset, restoreIndex, restoring?.offset, restoring?.top, reviewReady, scrollRef, viewportKey]);
+
+  const rememberPosition = (root: HTMLDivElement) => {
+    if (restoredKey.current !== viewportKey) return;
+    const top = root.getBoundingClientRect().top;
+    let position: ReviewScroll = { top: root.scrollTop };
+    if (fileView) {
+      const list = listRef.current;
+      for (const item of list?.children ?? []) {
+        const bounds = item.getBoundingClientRect();
+        if (bounds.top > top || bounds.bottom <= top) continue;
+        const file = files[Number((item as HTMLElement).dataset.index)];
+        if (!file) continue;
+        position = { ...position, file: file.filename, offset: top - bounds.top };
+        break;
+      }
+      // A scroll can happen before the virtual list renders its new range.
+      // Keep the last file anchor rather than replacing it with an estimate.
+      if (!position.file && list) {
+        const bounds = list.getBoundingClientRect();
+        if (bounds.top <= top && top < bounds.bottom) return;
+      }
+    }
+    scrollPositionsInSession.set(scrollKey, position);
+    if (!restoreSession) return;
+    if (pendingWrite.current && (pendingWrite.current.key !== comparisonKey ||
+        pendingWrite.current.view !== view)) flushPosition();
+    pendingWrite.current = { key: comparisonKey, view, position };
+    writeTimer.current ??= setTimeout(flushPosition, 150);
+  };
   // Comments and reviews in one order, the one they happened in. A review
   // that only wrapped inline comments (no words, no decision) says nothing here.
   const timeline = useMemo(() => {
@@ -327,7 +453,8 @@ export function ReadPane({
   const ctx: FileCtx = {
     prRef,
     headSha: pull.head.sha,
-    baseSha: pull.base.sha,
+    baseSha: localBaseSha ?? pull.base.sha,
+    localBranch,
     clone,
     onCommitPr,
     split,
@@ -352,7 +479,6 @@ export function ReadPane({
     viewer,
     ops,
     viewed,
-    onMarkRead,
   };
   const marks: MapMark[] = useMemo(
     () => [
@@ -397,10 +523,8 @@ export function ReadPane({
       const index = fileIndex.get(path);
       if (index == null) return;
       setTargetPath(path);
-      if (side != null && line != null && openFiles.current.get(path) !== true) {
-        openFiles.current.set(path, true);
-        measuredSizes.current.delete(index);
-        setOpenVersion((version) => version + 1);
+      if (side != null && line != null && !isFileOpen(index)) {
+        setFileOpen(path, true);
       }
       virtualizer.scrollToIndex(index, { align });
       let attempts = 0;
@@ -417,8 +541,20 @@ export function ReadPane({
       };
       requestAnimationFrame(finish);
     },
-    [fileIndex, virtualizer],
+    [fileIndex, isFileOpen, setFileOpen, virtualizer],
   );
+  const toggleViewed = useCallback((path: string) => {
+    const index = fileIndex.get(path);
+    if (index == null) return;
+    const mark = !viewed.has(path);
+    if (mark && composing?.path === path) return;
+    setFileOpen(path, !mark && files[index].status !== "removed", mark);
+    if (mark) {
+      const next = files.find((file, i) => i > index && !viewed.has(file.filename));
+      requestAnimationFrame(() => reveal(next?.filename ?? path));
+    }
+  }, [composing?.path, fileIndex, files, reveal, setFileOpen, viewed]);
+
   const stepVirtualHunk = useCallback(
     (direction: number) => {
       const root = scrollRef.current;
@@ -444,18 +580,16 @@ export function ReadPane({
       jumpToLine: (path, side, line, onReveal) => reveal(path, side, line, "center", onReveal),
       positionOf,
       stepHunk: stepVirtualHunk,
+      toggleViewed,
     };
     return () => {
       navigationRef.current = null;
     };
-  }, [navigationRef, positionOf, reveal, stepVirtualHunk]);
+  }, [navigationRef, positionOf, reveal, stepVirtualHunk, toggleViewed]);
 
   useEffect(() => {
-    if (view !== "files" && view !== "guided") return;
-    const offset = (virtualizer.scrollOffset ?? 0) + 44;
-    const currentItem = virtualItems.find((item) => item.end > offset);
-    onCurrentFile(currentItem ? (files[currentItem.index]?.filename ?? null) : null);
-  }, [files, onCurrentFile, view, virtualItems, virtualizer.scrollOffset]);
+    if (fileView) onCurrentFile(currentPath);
+  }, [currentPath, fileView, onCurrentFile]);
 
   const jumpToSide = (path: string, side: "L" | "R", line: number) => {
     onShowFiles();
@@ -463,31 +597,35 @@ export function ReadPane({
   };
   const jumpToLine = (path: string, line: number) => jumpToSide(path, "R", line);
 
-  // A file counts as read once you have scrolled through it: its start above
-  // the viewport, its end inside. Checked once per frame while scrolling.
   useEffect(() => {
     const root = scrollRef.current;
-    if (!root || !onFileEnd || (view !== "files" && view !== "guided")) return;
-    let raf = 0;
-    const check = () => {
-      raf = 0;
-      const bottom = root.scrollTop + root.clientHeight + 8;
-      for (const item of virtualizer.getVirtualItems()) {
-        if (item.start < root.scrollTop + 8 && item.end <= bottom) {
-          const path = files[item.index]?.filename;
-          if (path) onFileEnd(path);
-        }
-      }
-    };
+    if (!root || !fileView || !autoMarkViewedOnScroll) return;
+
+    let frame = 0;
     const onScroll = () => {
-      if (!raf) raf = requestAnimationFrame(check);
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const top = root.scrollTop + 8;
+        const bottom = top + root.clientHeight;
+        for (const item of virtualizer.getVirtualItems()) {
+          const path = files[item.index]?.filename;
+          if (path && item.start < top && item.end <= bottom &&
+              !viewed.has(path) && composing?.path !== path && isFileOpen(item.index)) {
+            // Preserve the open diff when marking it through scrolling.
+            setFileOpen(path, true, true);
+          }
+        }
+      });
     };
     root.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       root.removeEventListener("scroll", onScroll);
-      if (raf) cancelAnimationFrame(raf);
+      if (frame) cancelAnimationFrame(frame);
     };
-  }, [files, onFileEnd, scrollRef, view, virtualizer]);
+  }, [autoMarkViewedOnScroll, composing?.path, fileView, files, isFileOpen,
+      scrollRef, setFileOpen, viewed, virtualizer]);
+
   const jumpToHit = useCallback(
     (hit: DiffHit) => reveal(hit.path, hit.side, hit.line, "center"),
     [reveal],
@@ -527,14 +665,50 @@ export function ReadPane({
           positionOf={positionOf}
         />
       ) : null}
+      {fileView && currentPath ? (
+        <header
+          aria-label="Current file"
+          className="flex h-9 shrink-0 items-center gap-3 border-b border-hair bg-desk px-4"
+        >
+          {files[currentIndex].status !== "removed" || files[currentIndex].patch ? (
+            <FileCollapseToggle
+              open={isFileOpen(currentIndex)}
+              disabled={composing?.path === currentPath}
+              onToggle={() => {
+                const open = !isFileOpen(currentIndex);
+                setFileOpen(currentPath, open);
+                if (!open) requestAnimationFrame(() => reveal(currentPath));
+              }}
+            />
+          ) : null}
+          <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={currentPath}>
+            {currentPath}
+          </span>
+          <ViewedToggle
+            viewed={viewed.has(currentPath)}
+            disabled={!viewed.has(currentPath) && composing?.path === currentPath}
+            onToggle={() => toggleViewed(currentPath)}
+          />
+        </header>
+      ) : null}
       <div
         ref={scrollRef}
-        onScroll={(e) => positions.current.set(scrollKey, e.currentTarget.scrollTop)}
+        onScroll={(event) => {
+          const root = event.currentTarget;
+          if (captureFrame.current != null) cancelAnimationFrame(captureFrame.current);
+          captureFrame.current = requestAnimationFrame(() => {
+            captureFrame.current = undefined;
+            rememberPosition(root);
+          });
+        }}
+        data-review-scroll
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-page scrollbar-thin"
       >
+        <div ref={headerRef}>{header}</div>
         <div
           className={cn(
             "mx-auto px-8 pt-6 pb-24",
+            (view === "files" || view === "guided") && "min-h-full",
             view === "files" || view === "guided" || view === "discussion" || view === "commits"
               ? "max-w-none"
               : view === "overview"
@@ -671,6 +845,7 @@ export function ReadPane({
               onJumpFile={onJumpFile}
               onFinish={onFinishReview}
             />
+            {!localBranch ? <>
             <h2 className="mt-9 mb-5 text-[15px] font-medium">About this change</h2>
             <EditableBody body={pull.body} canEdit={canEdit} onSave={onEditBody}>
               <Markdown>{pull.body}</Markdown>
@@ -684,6 +859,7 @@ export function ReadPane({
                 me={ops.me}
               />
             </div>
+            </> : null}
           </div>
           <div hidden={view !== "discussion"}>
             <div className="grid w-full gap-4">
@@ -730,8 +906,7 @@ export function ReadPane({
               {virtualItems.map((item) => {
                 const f = files[item.index];
                 const reason = reasons[item.index];
-                const open =
-                  openFiles.current.get(f.filename) ?? (!reason && !shouldFoldLargeDiff(f));
+                const open = isFileOpen(item.index);
                 return (
                   <div
                     key={item.key}
@@ -746,11 +921,8 @@ export function ReadPane({
                       reason={reason}
                       ctx={ctx}
                       open={open}
-                      onOpenChange={(next) => {
-                        openFiles.current.set(f.filename, next);
-                        measuredSizes.current.delete(item.index);
-                        setOpenVersion((version) => version + 1);
-                      }}
+                      onOpenChange={(next) => setFileOpen(f.filename, next)}
+                      onToggleViewed={() => toggleViewed(f.filename)}
                     />
                   </div>
                 );
@@ -896,10 +1068,11 @@ export const fileAnchor = (path: string) => `f-${path.replace(/[^a-z0-9]+/gi, "-
 
 interface FileCtx {
   readonly prRef: PrRef;
+  readonly localBranch: boolean;
   readonly headSha: string;
   readonly baseSha: string;
   readonly clone: string | null;
-  readonly onCommitPr: (number: number) => void;
+  readonly onCommitPr?: (number: number) => void;
   readonly split: boolean;
   readonly wrap: boolean;
   readonly hideWhitespace: boolean;
@@ -922,7 +1095,6 @@ interface FileCtx {
   readonly viewer: S.Viewer | null;
   readonly ops: CommentOps;
   readonly viewed: ReadonlySet<string>;
-  readonly onMarkRead: (path: string) => void;
 }
 
 /**
@@ -936,15 +1108,18 @@ function FileSection({
   ctx,
   open,
   onOpenChange,
+  onToggleViewed,
 }: {
   f: S.PullFile;
   reason: ReturnType<typeof classify>;
   ctx: FileCtx;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onToggleViewed: () => void;
 }) {
+  const deleted = f.status === "removed";
   const permalink = githubWebUrl(
-    `${ctx.prRef.owner}/${ctx.prRef.repo}/blob/${ctx.headSha}/${f.filename}`,
+    `${ctx.prRef.owner}/${ctx.prRef.repo}/blob/${deleted ? ctx.baseSha : ctx.headSha}/${f.filename}`,
   );
   const copy = (text: string, said: string) =>
     navigator.clipboard
@@ -954,10 +1129,10 @@ function FileSection({
   const [wantFull, setWantFull] = useState(false);
   const [seed, setSeed] = useState<string | null>(null);
   const full = useEffectQuery(
-    ["file-content", ctx.prRef.owner, ctx.prRef.repo, ctx.headSha, f.filename],
-    Effect.flatMap(GitHub, (g) =>
-      g.fileContent(ctx.prRef.owner, ctx.prRef.repo, f.filename, ctx.headSha),
-    ),
+    ["file-content", ctx.localBranch ? ctx.clone : `${ctx.prRef.owner}/${ctx.prRef.repo}`, ctx.headSha, f.filename],
+    ctx.localBranch
+      ? Effect.flatMap(Git, (g) => g.branchReviewFile(ctx.clone ?? "", ctx.headSha, f.filename))
+      : Effect.flatMap(GitHub, (g) => g.fileContent(ctx.prRef.owner, ctx.prRef.repo, f.filename, ctx.headSha)),
     { enabled: wantFull, staleTime: Number.POSITIVE_INFINITY, retry: false },
   );
   const fullText = !wantFull ? undefined : full.isError ? null : full.data;
@@ -1038,7 +1213,7 @@ function FileSection({
             <Composer
               key={seed ?? "plain"}
               initial={seed ?? ""}
-              placeholder="Say it plainly. It goes up with your review."
+              placeholder={ctx.localBranch ? "Write an inline draft." : "Say it plainly. It goes up with your review."}
               submitLabel="Add to review"
               onSubmit={(b) => {
                 ctx.onDraft({ path: f.filename, side, line, startLine: c.startLine, body: b });
@@ -1059,9 +1234,16 @@ function FileSection({
     <section
       id={fileAnchor(f.filename)}
       data-file={f.filename}
-      className="min-w-0 scroll-mt-10 border-t border-hair pt-1"
+      className="min-w-0 border-t border-hair pt-1"
     >
-      <header className="group/file sticky top-0 z-10 flex h-9 items-center gap-3 bg-page/95 px-1 backdrop-blur">
+      <header className="group/file flex h-9 items-center gap-3 bg-page px-1">
+        {!deleted || f.patch ? (
+          <FileCollapseToggle
+            open={open}
+            disabled={ctx.composing?.path === f.filename}
+            onToggle={() => onOpenChange(!open)}
+          />
+        ) : null}
         <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink">{f.filename}</span>
         {f.previous_filename ? (
           <span className="mono truncate text-[11px] text-ink-3">was {f.previous_filename}</span>
@@ -1074,6 +1256,7 @@ function FileSection({
           >
             <Copy className="size-3.5" strokeWidth={1.75} />
           </IconButton>
+          {!ctx.localBranch ? <>
           <IconButton
             size={6}
             label="Copy a permalink at this commit"
@@ -1084,23 +1267,17 @@ function FileSection({
           <IconButton size={6} label="Open on GitHub" onClick={() => safeOpenUrl(permalink)}>
             <ExternalLink className="size-3.5" strokeWidth={1.75} />
           </IconButton>
+          </> : null}
         </span>
         <span className="tnum text-[11px]">
           {f.additions ? <span className="text-add">+{f.additions}</span> : null}{" "}
           {f.deletions ? <span className="text-del">−{f.deletions}</span> : null}
         </span>
-        <button
-          type="button"
-          aria-label={read ? "Viewed: mark as not viewed" : "Mark file as viewed"}
-          aria-pressed={read}
-          onClick={() => ctx.onMarkRead(f.filename)}
-          className="file-viewed-toggle"
-        >
-          <Check className="size-3.5" strokeWidth={2} />
-          {read ? "Viewed" : "Mark viewed"}
-        </button>
+        <ViewedToggle viewed={read} disabled={!read && ctx.composing?.path === f.filename} onToggle={onToggleViewed} />
       </header>
-      {open ? (
+      {deleted && (!open || !f.patch) ? (
+        <p className="px-3 py-2 text-[12.5px] text-ink-3">This file was deleted.</p>
+      ) : open ? (
         <Diff
           filename={f.filename}
           patch={f.patch}
@@ -1134,7 +1311,7 @@ function FileSection({
             ctx.setComposing({ path: f.filename, side, line, startLine: o?.start });
           }}
           fullText={fullText}
-          onNeedFullText={() => setWantFull(true)}
+          onNeedFullText={deleted ? undefined : () => setWantFull(true)}
           aside={
             ctx.clone
               ? (hunk) => (
@@ -1149,7 +1326,7 @@ function FileSection({
               : undefined
           }
         />
-      ) : (
+      ) : read ? null : (
         <button
           type="button"
           onClick={() => onOpenChange(true)}
@@ -1157,10 +1334,60 @@ function FileSection({
         >
           {reason ? FOLD_WHY[reason] : "Folded"} — {f.changes} line{f.changes === 1 ? "" : "s"}{" "}
           changed.
-          <span className="text-ink-2">Show it anyway</span>
+          <span className="text-ink-2">Show diff</span>
         </button>
       )}
     </section>
+  );
+}
+
+function FileCollapseToggle({
+  open,
+  disabled,
+  onToggle,
+}: {
+  open: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  const label = open ? "Collapse file" : "Expand file";
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-expanded={open}
+      disabled={disabled}
+      title={disabled ? "Finish the open comment before collapsing this file" : label}
+      onClick={onToggle}
+      className="grid size-6 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink disabled:opacity-50"
+    >
+      <ChevronRight className={cn("size-4", open && "rotate-90")} aria-hidden="true" />
+    </button>
+  );
+}
+
+function ViewedToggle({
+  viewed,
+  disabled,
+  onToggle,
+}: {
+  viewed: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={viewed ? "Viewed: mark as not viewed" : "Mark file as viewed"}
+      aria-pressed={viewed}
+      disabled={disabled}
+      title={disabled ? "Finish the open comment before marking this file viewed" : undefined}
+      onClick={onToggle}
+      className="file-viewed-toggle shrink-0 disabled:opacity-50"
+    >
+      <Check className="size-3.5" strokeWidth={2} />
+      {viewed ? "Viewed" : "Mark viewed"}
+    </button>
   );
 }
 

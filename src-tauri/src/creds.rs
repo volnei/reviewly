@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const SERVICE: &str = "dev.volnei.reviewly";
 const ACCOUNT: &str = "github";
 const TEAMS_ACCOUNT: &str = "reviewly-teams";
+const AI_ACCOUNT: &str = "ai-provider";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredCredentials {
@@ -42,6 +43,47 @@ fn entry() -> AppResult<Entry> {
 
 fn teams_entry() -> AppResult<Entry> {
     Entry::new(SERVICE, TEAMS_ACCOUNT).map_err(AppError::from)
+}
+
+fn with_ai_entry<T>(f: impl FnOnce(Entry) -> AppResult<T>) -> AppResult<T> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(Entry::new(SERVICE, AI_ACCOUNT)?)
+}
+
+pub fn load_ai_key() -> AppResult<Option<String>> {
+    with_ai_entry(|entry| match entry.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error.into()),
+    })
+}
+
+pub fn save_ai_key(key: &str, only_if_missing: bool) -> AppResult<()> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(AppError::Other("Enter an API key to save.".into()));
+    }
+    with_ai_entry(|entry| {
+        if only_if_missing {
+            match entry.get_password() {
+                Ok(_) => return Ok(()),
+                Err(keyring::Error::NoEntry) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        entry.set_password(key)?;
+        Ok(())
+    })
+}
+
+pub fn delete_ai_key() -> AppResult<()> {
+    with_ai_entry(|entry| match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.into()),
+    })
 }
 
 fn environment_entry(environment_id: &str, key: &str) -> AppResult<Entry> {

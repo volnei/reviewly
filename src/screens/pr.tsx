@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Effect } from "effect";
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpenCheck,
   ChevronDown,
@@ -10,9 +11,10 @@ import {
   ExternalLink,
   Moon,
   PanelLeftClose,
+  RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useRegisterCommands } from "@/app/commands";
 import { useKeyScope } from "@/app/keys";
@@ -26,8 +28,9 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { run, useEffectQuery } from "@/effect/runtime";
-import { useAuth } from "@/effect/services/Auth";
+import { authStore, useAuth } from "@/effect/services/Auth";
 import { Git } from "@/effect/services/Git";
+import type { LocalBranchReviewRefs, PullDetail, PullFile as ReviewFile } from "@/effect/schema";
 import { GitHub, type PrRef, type ReviewEvent } from "@/effect/services/GitHub";
 import { prId } from "@/effect/services/Inbox";
 import { prefsStore, tomorrowMorning, usePrefs } from "@/effect/services/Prefs";
@@ -35,12 +38,15 @@ import { rememberSelection } from "@/features/list/list";
 import { age } from "@/features/list/row";
 import { MoreMenu } from "@/features/pr/actions";
 import { prContext } from "@/features/pr/ai";
+import { anchorDraft, commentVersion, formatInlineDrafts, mapDraft } from "@/features/pr/branch-review";
+import { BranchReviewLink, currentPullDiff } from "@/features/pr/branch-review-link";
 import { AskDrawer } from "@/features/pr/ask";
 import { AutoFixButton } from "@/features/pr/autofix";
 import { useLocalClone } from "@/features/pr/clone";
 import { SubmitDialog, SubmitReviewButton } from "@/features/pr/decide";
 import { lineId } from "@/features/pr/diff";
 import { EditableTitle } from "@/features/pr/editable";
+import { orderByPath } from "@/features/pr/file-order";
 import { FilesColumn, type FilesOrder } from "@/features/pr/files-column";
 import { liftOf, type StepActions, useGuided } from "@/features/pr/guided";
 import { LayerHeading, orderByLayers, useLayers } from "@/features/pr/layers";
@@ -55,6 +61,7 @@ import {
 } from "@/features/pr/read-pane";
 import {
   getReview,
+  pullReviewKey,
   reviewStore,
   updateReview,
   useLastEvent,
@@ -82,6 +89,8 @@ import { safeOpenUrl } from "@/lib/ui";
  * one verdict line, then the files column and one continuous read. The model
  * sits behind two doors: Guided order, and the Ask panel.
  */
+const viewsInSession = new Map<string, PrView>();
+
 export function PrScreen() {
   const params = useParams({ strict: false }) as {
     owner: string;
@@ -96,13 +105,39 @@ export function PrScreen() {
     }),
     [params.owner, params.repo, params.number],
   );
-  const navigate = useNavigate();
   const search = useSearch({ strict: false }) as { from?: PrOrigin };
-  const origin = search.from ?? "inbox";
+  const auth = useAuth();
+  const key = pullReviewKey(auth.loading ? "" : auth.host, `${ref.owner}/${ref.repo}`, ref.number);
+  return <ReviewWorkspace key={key} prRef={ref} origin={search.from} />;
+}
+
+interface LocalComparison {
+  key: string;
+  path: string;
+  head: string;
+  base: string;
+  mergeBase: string;
+  remotes: LocalBranchReviewRefs["remotes"];
+  pull: PullDetail | undefined;
+  files: ReadonlyArray<ReviewFile>;
+  error: unknown;
+  refresh: () => Promise<unknown>;
+  refreshing: boolean;
+  updateAvailable: boolean;
+  back: () => Promise<void>;
+  comparisonForm: ReactNode;
+}
+
+export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
+  prRef: PrRef;
+  origin?: PrOrigin;
+  branch?: LocalComparison;
+}) {
+  const navigate = useNavigate();
   const originMeta = PR_ORIGINS[origin];
   const qc = useQueryClient();
   const auth = useAuth();
-  const pr = usePullRequest(ref);
+  const pr = usePullRequest(ref, !branch && !auth.loading);
   const inbox = usePullRequestInbox();
   const prefs = usePrefs();
 
@@ -112,11 +147,12 @@ export function PrScreen() {
     [inbox.data],
   );
   const id = prId(`${ref.owner}/${ref.repo}`, ref.number);
-  const prKey = `${ref.owner}/${ref.repo}#${ref.number}`;
+  const prKey = branch?.key ?? pullReviewKey(auth.loading ? "" : auth.host, `${ref.owner}/${ref.repo}`, ref.number);
   const position = list.findIndex((i) => i.id === id);
   const ranked = position >= 0 ? list[position] : null;
   const goTo = useCallback(
     (d: number) => {
+      if (branch) return;
       const next = list[position + d];
       if (next?.owner && next.repoName && next.number)
         void navigate({
@@ -129,7 +165,7 @@ export function PrScreen() {
           search: { from: origin },
         });
     },
-    [list, position, navigate, origin],
+    [branch, list, position, navigate, origin],
   );
   const back = useCallback(() => {
     const selectionList =
@@ -144,17 +180,29 @@ export function PrScreen() {
               : origin === "fast-lane"
                 ? "Fast lane"
                 : null;
+    if (branch) return branch.back();
     if (selectionList) rememberSelection(selectionList, id);
     return navigate({ to: originMeta.to });
-  }, [navigate, id, origin, originMeta.to]);
+  }, [navigate, id, origin, originMeta.to, branch?.back]);
 
   // the reviewer's own state on this page
-  const [view, setView] = useState<PrView>("overview");
-  const [split, setSplit] = useState(prefs.splitDiff);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each new PR starts on its overview
+  const initialView = () => {
+    const savedView = viewsInSession.get(prKey) ?? (prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined);
+    return savedView ?? (branch ? "files" : "overview");
+  };
+  const [view, selectView] = useState<PrView>(initialView);
   useEffect(() => {
-    setView("overview");
+    const savedView = viewsInSession.get(prKey) ?? (prefsStore.get().restoreSession ? getReview(prKey).activeView : undefined);
+    selectView(savedView ?? (branch ? "files" : "overview"));
+  }, [prKey, branch?.key]);
+  const setView = useCallback((next: PrView) => {
+    selectView(next);
+    viewsInSession.set(prKey, next);
+    if (prefsStore.get().restoreSession) {
+      updateReview(prKey, (review) => review.activeView === next ? review : { ...review, activeView: next });
+    }
   }, [prKey]);
+  const [split, setSplit] = useState(prefs.splitDiff);
   const [filesHidden, setFilesHidden] = useState(false);
   const [find, setFind] = useState(false);
   // Column widths: live while dragging, kept in Settings when let go.
@@ -176,7 +224,21 @@ export function PrScreen() {
   const review = useReview(prKey);
   const lastEvent = useLastEvent();
   const viewed = useMemo(() => new Set(review.viewed), [review.viewed]);
-  const drafts = review.drafts;
+  const pull = branch ? branch.pull : pr.pull.data;
+  const files = branch ? branch.files : pr.files.data ?? [];
+  const reviewedFiles = useMemo(
+    () => files.filter(({ filename }) => viewed.has(filename)).length,
+    [files, viewed],
+  );
+  const revision = useMemo(() => pull ? { head: pull.head.sha, base: pull.base.sha } : null, [pull?.head.sha, pull?.base.sha]);
+  const drafts = useMemo(() => review.drafts.map((draft) =>
+    revision && (draft.anchor || draft.needsPlacement) && (branch || pr.files.data)
+      ? mapDraft(draft, files, revision, !branch)
+      : draft,
+  ), [branch, files, pr.files.data, review.drafts, revision]);
+  const inlineDrafts = useMemo(() => drafts.filter((draft) => !draft.needsPlacement), [drafts]);
+  const [placement, setPlacement] = useState<string | null>(null);
+
   const [composing, setComposing] = useState<Composing | null>(null);
   const [submit, setSubmit] = useState<{ open: boolean; event: ReviewEvent }>({
     open: false,
@@ -188,18 +250,18 @@ export function PrScreen() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const readNavigation = useRef<ReadNavigation | null>(null);
 
-  const pull = pr.pull.data;
-  const files = pr.files.data ?? [];
-  const clone = useLocalClone(ref.owner, ref.repo);
-  const stack = useStack(ref, origin);
-  const reviewable = isReviewablePull(pull);
+  const githubClone = useLocalClone(ref.owner, ref.repo, !branch);
+  const clone = branch?.path ?? githubClone;
+  const stack = useStack(ref, origin, !branch);
+  const reviewable = !branch && isReviewablePull(pull);
+  const composeReview = !!branch || reviewable;
   const canEdit = reviewable && auth.viewer?.login === pull?.user.login;
 
   // The head you read last time: a push resets the read marks, and the read
   // opens with what changed. Shown for one visit, then forgotten.
   const handledHead = useRef<string | null>(null);
   useEffect(() => {
-    const sha = pull?.head.sha;
+    const sha = branch && pull ? `${pull.base.sha}:${pull.head.sha}` : pull?.head.sha;
     if (!sha || handledHead.current === sha) return;
     handledHead.current = sha;
     const r = getReview(prKey);
@@ -213,7 +275,7 @@ export function PrScreen() {
       previousHead: x.headSha,
       viewed: [],
     }));
-  }, [pull?.head.sha, prKey]);
+  }, [branch?.key, pull?.base.sha, pull?.head.sha, prKey]);
   useEffect(
     () => () => updateReview(prKey, (x) => ({ ...x, seenAt: new Date().toISOString() })),
     [prKey],
@@ -221,7 +283,7 @@ export function PrScreen() {
   const commits = pr.commits.data ?? [];
   // What moved since the review you sent: the files between that head and this one.
   const reviewedSha =
-    review.reviewedSha && pull && review.reviewedSha !== pull.head.sha ? review.reviewedSha : null;
+    !branch && review.reviewedSha && pull && review.reviewedSha !== pull.head.sha ? review.reviewedSha : null;
   const [onlyChanged, setOnlyChanged] = useState(true);
   const compare = useEffectQuery(
     ["compare", ref.owner, ref.repo, reviewedSha ?? "", pull?.head.sha ?? ""],
@@ -240,22 +302,31 @@ export function PrScreen() {
     };
   }, [reviewedSha, commits, compare.data]);
   const since = useMemo(() => {
-    if (!review.previousHead || !pull || review.previousHead === pull.head.sha) return null;
+    if (branch || !review.previousHead || !pull || review.previousHead === pull.head.sha) return null;
     const i = commits.findIndex((c) => c.sha === review.previousHead);
     return {
       commits: i >= 0 ? commits.slice(i + 1) : commits,
       forced: i < 0,
       seenAt: review.seenAt,
     };
-  }, [review.previousHead, review.seenAt, pull, commits]);
+  }, [branch, review.previousHead, review.seenAt, pull, commits]);
   const threadsByPath = useMemo(
     () => countBy(pr.threads.filter((t) => !t.resolved).map((t) => t.path)),
     [pr.threads],
   );
-  const draftsByPath = useMemo(() => countBy(drafts.map((d) => d.path)), [drafts]);
+  const draftsByPath = useMemo(() => countBy(inlineDrafts.map((d) => d.path)), [inlineDrafts]);
 
   // the model: the same diff you see, built once per PR
-  const context = useMemo(() => (pull ? prContext(pull, files, ref) : ""), [pull, files, ref]);
+  const localComments = useMemo(() =>
+    formatInlineDrafts(branch ? drafts : drafts.filter((draft) => draft.anchor || draft.needsPlacement)),
+  [branch, drafts]);
+  const context = useMemo(() => {
+    if (!pull) return "";
+    const comparison = prContext(pull, files, ref, !!branch);
+    return localComments
+      ? `${comparison}\n\n## Reviewer’s unpublished inline comments\n\n${localComments}`
+      : comparison;
+  }, [branch, localComments, pull, files, ref]);
   const activeReviewSkills = useMemo(
     () =>
       selectReviewSkills(
@@ -269,27 +340,26 @@ export function PrScreen() {
     () => reviewInstructions(prefs.ai.instructions, activeReviewSkills),
     [prefs.ai.instructions, activeReviewSkills],
   );
-  const promptOpts = { instructions: promptInstructions, hasClone: !!clone };
+  const agentCwd = branch ? null : clone;
+  const promptOpts = { instructions: promptInstructions, hasClone: !!agentCwd };
   const guided = useGuided(prKey, context, {
     headSha: pull?.head.sha ?? "",
-    cwd: clone,
+    contextVersion: branch || localComments ? `${pull?.base.sha ?? ""}:${commentVersion(localComments)}` : undefined,
+    cwd: agentCwd,
     provider: prefs.ai.provider,
     ...promptOpts,
   });
   const layers = useLayers(prKey, files, context, {
     headSha: pull?.head.sha ?? "",
-    cwd: clone,
+    cwd: agentCwd,
     ...promptOpts,
   });
   // In layer order the read and j/k follow the plan; the column shows the slices.
-  const orderedFiles = useMemo(
-    () => (order === "layer" && layers.plan ? orderByLayers(layers.plan, files) : files),
-    [order, layers.plan, files],
-  );
-  const shownFiles = useMemo(
-    () => (onlyChanged && sinceReview?.files ? sinceReview.files : orderedFiles),
-    [onlyChanged, sinceReview, orderedFiles],
-  );
+  const shownFiles = useMemo(() => {
+    const updatedFiles = onlyChanged ? sinceReview?.files : null;
+    if (order === "layer" && layers.plan) return updatedFiles ?? orderByLayers(layers.plan, files);
+    return orderByPath(updatedFiles ?? files);
+  }, [order, layers.plan, files, onlyChanged, sinceReview?.files]);
   const headingFor = useCallback(
     (path: string) => {
       const plan = order === "layer" ? layers.plan : null;
@@ -331,12 +401,13 @@ export function PrScreen() {
   // Settings: the tour starts on its own when a PR opens, once per PR, if the CLI is there.
   const autoToured = useRef<string | null>(null);
   useEffect(() => {
-    if (!prefs.ai.autoTour || !context || guided.plan || guided.running) return;
+    if (branch || !prefs.ai.autoTour || !context || guided.plan || guided.running) return;
     if (guided.available !== true || autoToured.current === prKey) return;
     autoToured.current = prKey;
     setOrder("guided");
     guidedStart();
   }, [
+    branch?.key,
     prefs.ai.autoTour,
     context,
     guided.plan,
@@ -346,23 +417,6 @@ export function PrScreen() {
     guidedStart,
   ]);
 
-  // Where you were in each PR, for ] and [ and for coming back — kept on the machine too.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (view !== "files" && view !== "guided") return;
-    return () => {
-      if (!el) return;
-      prScroll.set(prKey, el.scrollTop);
-      const top = Math.round(el.scrollTop);
-      updateReview(prKey, (r) => (r.scrollTop === top ? r : { ...r, scrollTop: top }));
-    };
-  }, [prKey, view]);
-  const loaded = !!pull && files.length > 0;
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !loaded || (view !== "files" && view !== "guided")) return;
-    el.scrollTop = prScroll.get(prKey) ?? getReview(prKey).scrollTop ?? 0;
-  }, [prKey, loaded, view]);
   // The Turborepo in your clone: what this PR touches, and what leans on it.
   const workspace = useWorkspace(clone);
   const reach = useMemo(() => {
@@ -612,28 +666,35 @@ export function PrScreen() {
     [shownFiles, current, jumpTo, order, guided.plan, guided.step, guided.nextIndex, jumpToStep],
   );
 
-  const markRead = useCallback(
-    (path: string) =>
-      updateReview(prKey, (r) => ({
-        ...r,
-        viewed: r.viewed.includes(path) ? r.viewed.filter((x) => x !== path) : [...r.viewed, path],
-      })),
+  const setFileState = useCallback(
+    (path: string, open: boolean, isViewed: boolean) =>
+      updateReview(prKey, (review) => {
+        const wasViewed = review.viewed.includes(path);
+        const fold = review.fileFolds?.[path];
+        if (wasViewed === isViewed && fold?.open === open && fold.viewed === isViewed) return review;
+        const viewed = wasViewed === isViewed
+          ? review.viewed
+          : isViewed ? [...review.viewed, path] : review.viewed.filter((file) => file !== path);
+        return {
+          ...review,
+          viewed,
+          fileFolds: { ...review.fileFolds, [path]: { open, viewed: isViewed } },
+        };
+      }),
     [prKey],
   );
-  const markReadOnce = useCallback(
-    (path: string) =>
-      updateReview(prKey, (r) =>
-        r.viewed.includes(path) ? r : { ...r, viewed: [...r.viewed, path] },
-      ),
-    [prKey],
-  );
+  const toggleCurrentViewed = useCallback(() => {
+    if (current) readNavigation.current?.toggleViewed(current);
+  }, [current]);
   const addDraft = useCallback(
-    (d: Omit<Draft, "key">) =>
+    (d: Omit<Draft, "key">) => {
+      const draft = { ...d, key: crypto.randomUUID() };
       updateReview(prKey, (r) => ({
         ...r,
-        drafts: [...r.drafts, { ...d, key: `${d.path}:${d.side}${d.line}:${Date.now()}` }],
-      })),
-    [prKey],
+        drafts: [...r.drafts, branch && revision ? anchorDraft(draft, files, revision) : draft],
+      }));
+    },
+    [branch, files, prKey, revision],
   );
   const changeDraft = useCallback(
     (key: string, body: string) =>
@@ -651,6 +712,26 @@ export function PrScreen() {
       })),
     [prKey],
   );
+  const composeAt = useCallback((line: Composing | null) => {
+    if (!placement || !line || !revision) {
+      setComposing(line);
+      return;
+    }
+    const draft = getReview(prKey).drafts.find((d) => d.key === placement);
+    if (!draft) return;
+    const placed = anchorDraft({ ...draft, ...line }, files, revision, !branch);
+    if (placed.needsPlacement) {
+      toast.say(branch ? "Choose a line shown in the diff" : "Choose an added, deleted, or new-side context line");
+      return;
+    }
+    updateReview(prKey, (r) => ({
+      ...r,
+      drafts: r.drafts.map((d) => d.key === placement ? placed : d),
+    }));
+    setPlacement(null);
+    setSubmit((state) => ({ ...state, open: true }));
+  }, [branch, files, placement, prKey, revision]);
+
   /** What a stop's comment can do: a draft in your review, or a comment on GitHub right now. */
   const stepActions = useMemo<StepActions>(
     () => ({
@@ -665,7 +746,7 @@ export function PrScreen() {
         });
         toast.say("Added to your review as a draft");
       },
-      onPost: async (step, body) => {
+      onPost: branch ? undefined : async (step, body) => {
         if (!pull) throw new Error("no head");
         try {
           await run(
@@ -687,7 +768,7 @@ export function PrScreen() {
         }
       },
     }),
-    [addDraft, pull, ref, pr.refresh],
+    [addDraft, branch, pull, ref, pr.refresh],
   );
   /** Every stop's comment into the review at once, and the verdict the tour suggests. */
   const draftTour = useCallback(() => {
@@ -831,7 +912,7 @@ export function PrScreen() {
     [auth.viewer?.login, ref, pr.refresh],
   );
   const sendReview = useCallback(
-    async (body: string) => {
+    async (body: string, selectedKeys: ReadonlySet<string>) => {
       if (!reviewable) {
         setSubmit((current) => ({ ...current, open: false }));
         toast.say(
@@ -839,14 +920,28 @@ export function PrScreen() {
         );
         return;
       }
+      const selected = drafts.filter((draft) => selectedKeys.has(draft.key) && !draft.needsPlacement);
+      if (!revision) return;
       setBusy(true);
       try {
+        if (selected.some((draft) => draft.anchor)) {
+          const latest = await currentPullDiff(ref);
+          if (latest.revision.head !== revision.head || latest.revision.base !== revision.base ||
+              selected.some((draft) => draft.anchor && mapDraft(draft, latest.files, latest.revision, true).needsPlacement)) {
+            await pr.refresh();
+            toast.say("The pull request diff changed", "Review the draft locations and preview again before sending.");
+            return;
+          }
+        }
+        if (authStore.get().host !== auth.host) {
+          throw new Error("GitHub host changed. Reopen the review before sending.");
+        }
         await run(
           Effect.flatMap(GitHub, (g) =>
             g.submitReview(ref, {
               body,
               event: submit.event,
-              comments: drafts.map((d) => ({
+              comments: selected.map((d) => ({
                 path: d.path,
                 body: d.body,
                 line: d.line,
@@ -860,7 +955,7 @@ export function PrScreen() {
         );
         updateReview(prKey, (r) => ({
           ...r,
-          drafts: [],
+          drafts: r.drafts.filter((d) => !selectedKeys.has(d.key) || !selected.some((sent) => sent.key === d.key)),
           body: "",
           event: null,
           previousHead: null,
@@ -900,7 +995,7 @@ export function PrScreen() {
               ? "Changes requested — back when they push."
               : "Comments posted.") + (!approved && next ? ` Next: ${next.title}` : ""),
         );
-        if (approved) return;
+        if (approved || getReview(prKey).drafts.length > 0) return;
         if (next?.owner && next.repoName && next.number) goTo(1);
         else void back();
       } catch (e) {
@@ -911,7 +1006,9 @@ export function PrScreen() {
     },
     [
       ref,
+      auth.host,
       submit.event,
+      revision,
       drafts,
       pr.pull.data?.head.sha,
       pr.pull.data?.draft,
@@ -958,13 +1055,21 @@ export function PrScreen() {
           return;
         }
         case "review":
-          updateReview(prKey, (r) => ({ ...r, body: a.body, event: a.event }));
+          updateReview(prKey, (r) => ({
+            ...r, body: branch && r.body ? `${r.body}\n\n${a.body}` : a.body, event: a.event,
+          }));
           setSubmit({ open: true, event: a.event });
           return;
         case "comment":
+          if (branch) {
+            updateReview(prKey, (r) => ({ ...r, body: [r.body, a.body].filter(Boolean).join("\n\n") }));
+            setSubmit((s) => ({ ...s, open: true }));
+            return;
+          }
           await comment(a.body);
           return;
         case "label": {
+          if (branch) throw new Error("Labels are available on GitHub pull requests");
           const names = new Set((pull?.labels ?? []).map((l) => l.name));
           for (const n of a.add) names.add(n);
           for (const n of a.remove) names.delete(n);
@@ -979,7 +1084,7 @@ export function PrScreen() {
         }
       }
     },
-    [files, addDraft, comment, pull?.labels, ref, pr.refresh, prKey],
+    [files, addDraft, comment, pull?.labels, ref, pr.refresh, prKey, branch],
   );
 
   useKeyScope(
@@ -1007,6 +1112,7 @@ export function PrScreen() {
         switch (e.key) {
           case "Escape":
             if (find) setFind(false);
+            else if (placement) setPlacement(null);
             else if (composing) setComposing(null);
             else if (ask) setAsk(false);
             else if (order === "guided" && guided.plan) leaveTour();
@@ -1038,7 +1144,7 @@ export function PrScreen() {
             setAsk((o) => !o);
             return true;
           case "v":
-            if (current) markRead(current);
+            toggleCurrentViewed();
             return true;
           case "x":
             if (order === "guided" && guided.plan) {
@@ -1050,10 +1156,11 @@ export function PrScreen() {
             }
             return false;
           case "r":
-            if (!reviewable) return false;
+            if (!composeReview) return false;
             setSubmit((s) => ({ ...s, open: true }));
             return true;
           case "s":
+            if (branch) return false;
             snooze();
             return true;
           case "]":
@@ -1073,6 +1180,8 @@ export function PrScreen() {
       },
       [
         submit.open,
+        placement,
+        branch,
         composing,
         ask,
         find,
@@ -1080,8 +1189,7 @@ export function PrScreen() {
         stepFile,
         stepHunk,
         nextUnread,
-        current,
-        markRead,
+        toggleCurrentViewed,
         snooze,
         goTo,
         stack.step,
@@ -1093,7 +1201,7 @@ export function PrScreen() {
         jumpToStep,
         leaveTour,
         flow,
-        reviewable,
+        composeReview,
       ],
     ),
   );
@@ -1101,7 +1209,7 @@ export function PrScreen() {
   useRegisterCommands(
     useMemo(
       () => [
-        ...(reviewable
+        ...(composeReview
           ? [
               {
                 id: "review",
@@ -1113,7 +1221,7 @@ export function PrScreen() {
           : []),
         {
           id: "ask",
-          label: ask ? "Close the Ask panel" : "Ask about this PR",
+          label: ask ? "Close the Ask panel" : branch ? "Ask about this branch" : "Ask about this PR",
           key: "a",
           run: () => setAsk((o) => !o),
         },
@@ -1151,13 +1259,11 @@ export function PrScreen() {
         },
         {
           id: "read",
-          label: "Mark this file read",
+          label: "Toggle Viewed for the current file",
           key: "v",
-          run: () => {
-            if (current) markRead(current);
-          },
+          run: toggleCurrentViewed,
         },
-        { id: "snooze", label: "Snooze until tomorrow", key: "s", run: snooze },
+        ...(branch ? [] : [{ id: "snooze", label: "Snooze until tomorrow", key: "s", run: snooze },
         {
           id: "copy",
           label: "Copy the link",
@@ -1174,19 +1280,19 @@ export function PrScreen() {
           run: () => {
             if (pull) safeOpenUrl(pull.html_url);
           },
-        },
+        }]),
       ],
       [
+        branch,
         ask,
         split,
         filesHidden,
-        current,
-        markRead,
+        toggleCurrentViewed,
         snooze,
         pull,
         openAiReview,
         layers.planWithModel,
-        reviewable,
+        composeReview,
       ],
     ),
   );
@@ -1200,7 +1306,7 @@ export function PrScreen() {
         onClick={back}
         className="flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-raise hover:text-ink"
       >
-        <ArrowLeft className="size-4" strokeWidth={2} /> {originMeta.label}
+        <ArrowLeft className="size-4" strokeWidth={2} /> {branch ? "Local repository" : originMeta.label}
       </Button>
       {position >= 0 ? (
         <span className="tnum flex items-center gap-1 text-[12.5px] text-ink-3">
@@ -1217,6 +1323,11 @@ export function PrScreen() {
           </IconButton>
         </span>
       ) : null}
+      {pull ? (
+        <span className="tnum shrink-0 whitespace-nowrap text-[12px] text-ink-2">
+          {reviewedFiles}/{files.length} files reviewed
+        </span>
+      ) : null}
       {(view === "files" || view === "guided") && ahead ? (
         <span
           className="tnum text-[12.5px] text-ink-3"
@@ -1226,10 +1337,23 @@ export function PrScreen() {
         </span>
       ) : null}
       <span className="flex-1" />
-      <IconButton label="Snooze until tomorrow (s)" onClick={snooze}>
+      {branch ? (
+        <IconButton
+          label={branch.refreshing ? "Refreshing branch comparison…" : "Refresh branch comparison"}
+          onClick={() => void branch.refresh()}
+          disabled={branch.refreshing}
+        >
+          <RefreshCw
+            className={branch.refreshing ? "size-4 animate-spin" : "size-4"}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </IconButton>
+      ) : null}
+      {!branch ? <IconButton label="Snooze until tomorrow (s)" onClick={snooze}>
         <Moon className="size-4" strokeWidth={1.75} />
-      </IconButton>
-      <IconButton label="Ask about this PR (a)" onClick={() => setAsk((o) => !o)} pressed={ask}>
+      </IconButton> : null}
+      <IconButton label={branch ? "Ask about this branch (a)" : "Ask about this PR (a)"} onClick={() => setAsk((o) => !o)} pressed={ask}>
         <Sparkles className="ai-spark size-4" strokeWidth={1.75} />
       </IconButton>
       {view === "files" || view === "guided" ? (
@@ -1250,12 +1374,12 @@ export function PrScreen() {
           </IconButton>
         </>
       ) : null}
-      {pull ? (
+      {!branch && pull ? (
         <IconButton label="Open on GitHub" onClick={() => safeOpenUrl(pull.html_url)}>
           <ExternalLink className="size-4" strokeWidth={1.75} />
         </IconButton>
       ) : null}
-      {pull ? (
+      {!branch && pull ? (
         <MoreMenu
           prRef={ref}
           pull={pull}
@@ -1284,6 +1408,7 @@ export function PrScreen() {
     </>,
     "page",
     [
+      branch?.key,
       position,
       list.length,
       split,
@@ -1298,21 +1423,27 @@ export function PrScreen() {
       prKey,
       myReview?.state,
       ahead,
+      reviewedFiles,
+      files.length,
       view,
+      branch?.refresh,
+      branch?.refreshing,
     ],
   );
 
-  if (pr.error) {
+  const loadError = branch ? branch.error : pr.error;
+  if (loadError) {
     return (
-      <div className="flex h-full items-center justify-center bg-page">
-        <div className="max-w-md text-center">
-          <p className="text-[13px] text-ink">GitHub didn’t answer for #{ref.number}.</p>
-          <p className="mt-1 text-[12.5px] text-ink-3">{String((pr.error as Error).message)}</p>
+      <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-page">
+        {branch?.comparisonForm}
+        <div className="m-auto max-w-md p-4 text-center">
+          <p className="text-[13px] text-ink">{branch ? "Couldn’t compare these branches." : `GitHub didn’t answer for #${ref.number}.`}</p>
+          <p className="mt-1 text-[12.5px] text-ink-3">{String(loadError instanceof Error ? loadError.message : loadError)}</p>
           <Button
             variant="ghost"
             size="sm"
             type="button"
-            onClick={() => pr.refresh()}
+            onClick={() => void (branch ? branch.refresh() : pr.refresh())}
             className="mt-3 h-7 rounded-md border border-edge bg-raise px-3 text-[12.5px] text-ink"
           >
             Try again
@@ -1328,21 +1459,10 @@ export function PrScreen() {
   const createdAt = pull?.created_at ?? ranked?.createdAt;
   const updatedAt = pull?.updated_at ?? ranked?.updatedAt;
 
-  return (
-    <Tabs
-      value={view}
-      onValueChange={(value) => {
-        const next = value as PrView;
-        if (next === "guided") {
-          openAiReview();
-          return;
-        }
-        if (next === "files" && order === "guided") setOrder("path");
-        setView(next);
-      }}
-      className="pr-v2 screen-enter flex h-full flex-col gap-0 bg-page"
-    >
-      <header className="shrink-0 border-b border-hair px-8 pt-5 pb-3">
+  const reviewHeader = (
+    <>
+      {branch?.comparisonForm}
+      <header className="pr-review-header border-b border-hair px-8 pt-5 pb-3">
         {pull ? (
           <EditableTitle title={pull.title} canEdit={canEdit} onSave={saveTitle} />
         ) : (
@@ -1352,7 +1472,7 @@ export function PrScreen() {
         )}
         <div className="pr-summary-line">
           <span className="pr-state">
-            {pull?.merged
+            {branch ? "Local branch" : pull?.merged
               ? "Merged"
               : pull?.state === "closed"
                 ? "Closed"
@@ -1360,7 +1480,7 @@ export function PrScreen() {
                   ? "Draft"
                   : "Open"}
           </span>
-          <span>#{ref.number}</span>
+          {!branch ? <span>#{ref.number}</span> : null}
           {author ? (
             <UserCard login={author}>
               <span className="flex items-center gap-1.5">
@@ -1369,9 +1489,6 @@ export function PrScreen() {
               </span>
             </UserCard>
           ) : null}
-          <span className="pr-review-progress pr-header-stat">
-            {files.filter((f) => viewed.has(f.filename)).length}/{files.length} files reviewed
-          </span>
           {pull?.mergeable === false ? <span className="text-del">Merge conflicts</span> : null}
           {pr.checks.data ? (
             <Button
@@ -1412,6 +1529,7 @@ export function PrScreen() {
                 reviews={pr.reviews.data ?? []}
                 checks={pr.checks.data}
                 instructions={promptInstructions}
+                onRefresh={pr.refresh}
               />
             ) : null}
             <Button
@@ -1430,7 +1548,7 @@ export function PrScreen() {
                   ? "The review is running. Open its progress."
                   : guided.plan && !guided.stale
                     ? "Continue your guided review without generating it again"
-                    : "Walk through this pull request with your AI provider"
+                    : branch ? "Walk through this branch comparison with your AI provider" : "Walk through this pull request with your AI provider"
               }
             >
               <span className="pr-ai-review-icon" aria-hidden>
@@ -1455,8 +1573,12 @@ export function PrScreen() {
                 <span className="pr-ai-review-dot size-1.5 rounded-full" aria-hidden />
               ) : null}
             </Button>
-            {reviewable ? (
+            {branch && pull ? (
+              <BranchReviewLink branchKey={prKey} head={branch.head} base={branch.base} remotes={branch.remotes} files={files} />
+            ) : null}
+            {composeReview ? (
               <SubmitReviewButton
+                local={!!branch}
                 drafts={drafts.length}
                 onOpen={() => setSubmit((current) => ({ ...current, open: true }))}
               />
@@ -1473,12 +1595,12 @@ export function PrScreen() {
           <CollapsiblePanel>
             <div className="pr-metadata-body">
               <dl className="pr-metadata-grid">
-                <div className="pr-meta-field">
+                {!branch ? <div className="pr-meta-field">
                   <dt>Pull request</dt>
                   <dd className="mono">
                     {ref.owner}/{ref.repo} #{ref.number}
                   </dd>
-                </div>
+                </div> : null}
                 {author ? (
                   <div className="pr-meta-field">
                     <dt>Author</dt>
@@ -1537,7 +1659,7 @@ export function PrScreen() {
                   </div>
                 ) : null}
               </dl>
-              {pull ? (
+              {!branch && pull ? (
                 <div className="pr-metadata-controls">
                   <div className="pr-meta-control">
                     <span className="pr-meta-label">Labels</span>
@@ -1656,10 +1778,27 @@ export function PrScreen() {
           </CollapsiblePanel>
         </Collapsible>
       </header>
+    </>
+  );
+
+  return (
+    <Tabs
+      value={view}
+      onValueChange={(value) => {
+        const next = value as PrView;
+        if (next === "guided") {
+          openAiReview();
+          return;
+        }
+        if (next === "files" && order === "guided") setOrder("path");
+        setView(next);
+      }}
+      className="pr-v2 screen-enter flex h-full min-h-0 flex-col gap-0 bg-page"
+    >
       <TabsList
         variant="underline"
         className="pr-tabs w-full shrink-0 justify-start"
-        aria-label="Pull request sections"
+        aria-label={branch ? "Branch review sections" : "Pull request sections"}
       >
         <TabsTab value="overview" id="pr-tab-overview">
           Overview
@@ -1674,6 +1813,7 @@ export function PrScreen() {
             <span className="pr-tab-count tnum">{guided.plan.steps.length}</span>
           ) : null}
         </TabsTab>
+        {!branch ? <>
         <TabsTab value="discussion" id="pr-tab-discussion">
           Discussion
           <span className="pr-tab-count tnum">
@@ -1688,9 +1828,34 @@ export function PrScreen() {
           Checks
           <span className="pr-tab-count tnum">{pr.checks.data?.check_runs.length ?? 0}</span>
         </TabsTab>
+        </> : null}
       </TabsList>
+      {branch?.updateAvailable ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-[12.5px] text-ink">
+          <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
+          <p role="status" className="flex-1">This comparison has branch updates.</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={branch.refreshing}
+            onClick={() => void branch.refresh()}
+          >
+            {branch.refreshing ? "Refreshing…" : "Refresh review"}
+          </Button>
+        </div>
+      ) : null}
+      {placement ? (
+        <div role="status" className="flex items-center gap-3 border-b border-edge px-8 py-2 text-[13px] text-ink">
+          Use the plus button on a diff line to place the draft.
+          <Button type="button" variant="ghost" size="sm" onClick={() => { setPlacement(null); setSubmit((state) => ({ ...state, open: true })); }}>Cancel placement</Button>
+        </div>
+      ) : null}
       {!pull ? (
-        <Loading />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {reviewHeader}
+          <Loading />
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1">
           {(view === "files" || view === "guided") && !filesHidden ? (
@@ -1722,7 +1887,11 @@ export function PrScreen() {
             />
           ) : null}
           <ReadPane
+            header={reviewHeader}
             view={view}
+            reviewKey={prKey}
+            localBranch={!!branch}
+            localBaseSha={branch?.mergeBase}
             onShowFiles={() => setView("files")}
             pull={pull}
             files={shownFiles}
@@ -1740,7 +1909,7 @@ export function PrScreen() {
             replies={replies}
             clone={clone}
             onOpenFile={(file) => {
-              if (!clone) return;
+              if (!clone || branch) return;
               run(
                 Effect.flatMap(Git, (g) =>
                   Effect.flatMap(g.editorTargets, (ts) =>
@@ -1749,7 +1918,7 @@ export function PrScreen() {
                 ),
               ).catch((e) => toast.fail("Couldn’t open the editor", e));
             }}
-            onCommitPr={(n) =>
+            onCommitPr={branch ? undefined : (n) =>
               void navigate({
                 to: "/pr/$owner/$repo/$number",
                 params: { owner: ref.owner, repo: ref.repo, number: String(n) },
@@ -1769,7 +1938,7 @@ export function PrScreen() {
             onOpenBriefing={openAiReview}
             onJumpFile={jumpTo}
             onFinishReview={
-              reviewable
+              composeReview
                 ? () => setSubmit({ open: true, event: review.event ?? "COMMENT" })
                 : undefined
             }
@@ -1784,16 +1953,15 @@ export function PrScreen() {
             checksRefreshing={pr.checks.isFetching}
             onRetryChecks={() => void pr.checks.refetch()}
             threads={pr.threads}
-            drafts={drafts}
+            drafts={inlineDrafts}
             split={split}
             viewer={auth.viewer}
             composing={composing}
-            setComposing={setComposing}
+            setComposing={composeAt}
             onDraft={addDraft}
             onDraftChange={changeDraft}
             onDraftDiscard={discardDraft}
             since={since}
-            onFileEnd={prefs.autoMarkRead ? markReadOnce : undefined}
             onReply={reply}
             onResolve={resolve}
             onComment={comment}
@@ -1809,9 +1977,13 @@ export function PrScreen() {
             onFindClose={() => setFind(false)}
             tourOn={view === "guided" && !!guided.plan}
             onLeaveTour={leaveTour}
-            onMarkRead={markRead}
+            fileFolds={review.fileFolds}
+            onFileStateChange={setFileState}
+            autoMarkViewedOnScroll={prefs.autoMarkViewedOnScroll}
             viewed={viewed}
             scrollRef={scrollRef}
+            restoreSession={prefs.restoreSession}
+            reviewReady={!!branch || !!pr.files.data || pr.files.isError}
             guided={guided}
             showGuided={view === "guided"}
             provider={prefs.ai.provider}
@@ -1826,15 +1998,17 @@ export function PrScreen() {
         onOpenChange={setAsk}
         prKey={prKey}
         prRef={ref}
+        localBranch={!!branch}
         context={context}
-        cwd={clone}
+        cwd={agentCwd}
         instructions={promptInstructions}
         onAction={runAction}
         width={askW}
         onWidth={onAskWidth}
       />
-      {reviewable ? (
+      {composeReview ? (
         <SubmitDialog
+          local={!!branch}
           open={submit.open}
           event={submit.event}
           body={review.body}
@@ -1846,13 +2020,28 @@ export function PrScreen() {
             updateReview(prKey, (r) => ({ ...r, event }));
             setSubmit((s) => ({ ...s, event }));
           }}
-          onSubmit={(body) => {
+          onSubmit={(body, selectedKeys) => {
+            if (branch) return;
             if (submit.event === "REQUEST_CHANGES" && !body.trim())
               toast.say("Requesting changes without a word", "Reviewers usually expect one.");
-            void sendReview(body);
+            void sendReview(body, selectedKeys);
           }}
           onDiscardDraft={discardDraft}
+          onEditDraft={changeDraft}
+          onPlaceDraft={(key) => {
+            setPlacement(key);
+            setComposing(null);
+            setOnlyChanged(false);
+            setView("files");
+            setSubmit((state) => ({ ...state, open: false }));
+          }}
+          onCopyDrafts={branch ? () => {
+            navigator.clipboard.writeText(localComments)
+              .then(() => toast.say("Inline comments copied"))
+              .catch((error) => toast.fail("Couldn’t copy inline comments", error));
+          } : undefined}
           onJumpDraft={(d) => {
+            setOnlyChanged(false);
             setView("files");
             setSubmit((s) => ({ ...s, open: false }));
             setCurrent(d.path);
@@ -1862,7 +2051,7 @@ export function PrScreen() {
               );
             }, 50);
           }}
-          confirm={prefs.confirmBeforeSubmit}
+          confirm={!branch && prefs.confirmBeforeSubmit}
         />
       ) : null}
     </Tabs>
@@ -1894,8 +2083,7 @@ interface Target {
   readonly index?: number;
 }
 
-const prScroll = new Map<string, number>();
-/** Where a target lands: this far below the top of the read, under the sticky file header. */
+/** Leave reading context above a review target. */
 const LAND = 120;
 
 /** The shape of the page while GitHub answers: a column of files, a read, nothing to click yet. */

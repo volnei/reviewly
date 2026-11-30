@@ -61,6 +61,9 @@ export function PrPeek({ item, origin }: { item: Ranked; origin: PrOrigin }) {
           </button>
         </p>
       )}
+      {!summary && run?.error ? (
+        <p role="alert" className="text-del">{run.error}</p>
+      ) : null}
       <p className="tnum text-[12.5px] text-ink-3">
         {nFiles != null ? `${nFiles} file${nFiles === 1 ? "" : "s"}` : "size unknown yet"}
         {adds != null && dels != null ? (

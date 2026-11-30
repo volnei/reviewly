@@ -56,7 +56,7 @@ function providerAvailable(provider: string): Promise<boolean> {
 export function useGuided(
   prKey: string,
   context: string,
-  opts: { headSha: string; cwd: string | null; provider: string } & PromptOpts,
+  opts: { headSha: string; contextVersion?: string; cwd: string | null; provider: string } & PromptOpts,
 ) {
   const entry = useGuidedEntry(prKey);
   const key = `guided:${prKey}`;
@@ -65,7 +65,8 @@ export function useGuided(
   const [kindFilter, setKindFilter] = useState<StepKind | null>(null);
   const [shapeError, setShapeError] = useState<string | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
-  const { headSha, cwd, instructions, hasClone, provider } = opts;
+  const { headSha, contextVersion, cwd, instructions, hasClone, provider } = opts;
+  const planRevision = contextVersion ? `${headSha}:${contextVersion}` : headSha;
   const at = entry?.at;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new plan starts at its first stop
   useEffect(() => {
@@ -89,11 +90,11 @@ export function useGuided(
       "Reading the diff",
       (text) => {
         const p = parseGuided(text);
-        if (p) saveGuided(prKey, p, headSha);
+        if (p) saveGuided(prKey, p, planRevision);
         else setShapeError("The model answered, but not in the shape asked. Try once more.");
       },
     );
-  }, [key, context, instructions, hasClone, cwd, prKey, headSha]);
+  }, [key, context, instructions, hasClone, cwd, prKey, planRevision]);
 
   const plan = entry?.plan ?? null;
   const steps = plan?.steps ?? [];
@@ -159,12 +160,12 @@ export function useGuided(
     },
     [prKey, steps],
   );
-  const stale = !!entry && entry.headSha !== headSha;
+  const stale = !!entry && entry.headSha !== planRevision;
   return {
     plan,
     /** The PR's head moved after this plan was made, and you haven't said to keep it. */
-    stale: stale && entry?.staleAck !== headSha,
-    keepStale: () => updateGuided(prKey, (e) => ({ ...e, staleAck: headSha })),
+    stale: stale && entry?.staleAck !== planRevision,
+    keepStale: () => updateGuided(prKey, (e) => ({ ...e, staleAck: planRevision })),
     at: entry?.at ?? null,
     step,
     setStep,
@@ -384,7 +385,7 @@ export function GuidedBanner({
 /** What a stop can do: lift its comment, post it, have the clone checked, be put aside. */
 export interface StepActions {
   readonly onUse: (step: GuidedStep, body: string) => void;
-  readonly onPost: (step: GuidedStep, body: string) => Promise<void>;
+  readonly onPost?: (step: GuidedStep, body: string) => Promise<void>;
 }
 
 /** The check's result, if any, and the words for it. */
@@ -477,13 +478,13 @@ function StepButtons({
           <MoreHorizontal className="size-4" />
         </MenuTrigger>
         <MenuPopup align="start" className="min-w-44">
-          {lift ? (
+          {lift && actions.onPost ? (
             <MenuItem
               disabled={state === "posting" || state === "posted"}
               onClick={async () => {
                 setState("posting");
                 try {
-                  await actions.onPost(step, lift);
+                  await actions.onPost?.(step, lift);
                   setState("posted");
                 } catch {
                   setState("failed");

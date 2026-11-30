@@ -874,10 +874,8 @@ async fn post_actions_rerun(state: &AppState, token: &str, url: &str) -> AppResu
         format!(" GitHub said: “{gh}”.")
     };
     let msg = match status.as_u16() {
-        // A 403 on an Actions endpoint is almost always a missing `workflow` token
-        // scope — not a repo-permission problem — so point the user at the fix.
         401 | 403 => format!(
-            "Couldn't re-run — your sign-in is likely missing the `workflow` permission. Sign out and back in (Settings) to grant it, or in dev run `gh auth refresh -s workflow`.{said}"
+            "GitHub denied the rerun. For a fine-grained token, grant Actions write access to this repository and check that your account can rerun the workflow.{said}"
         ),
         404 => "GitHub can't re-run this — it may be too old or part of an outdated run."
             .to_string(),

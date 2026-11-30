@@ -126,6 +126,85 @@ pub async fn gh_list_pull_files(
     github::list_pull_files(&state, &token, &owner, &repo, number).await
 }
 
+#[derive(serde::Serialize, Deserialize)]
+pub struct BranchReviewPull {
+    number: u64,
+    title: String,
+    html_url: String,
+    head: BranchReviewPullRef,
+    base: BranchReviewPullRef,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct BranchReviewPullRef {
+    #[serde(rename = "ref")]
+    name: String,
+    sha: String,
+    label: Option<String>,
+    repo: Option<BranchReviewPullRepo>,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct BranchReviewPullRepo {
+    full_name: String,
+}
+
+/// Look up open pulls for the exact head repository and base branch selected in Local.
+#[tauri::command]
+pub async fn gh_branch_review_pulls(
+    state: State<'_, AppState>,
+    owner: String,
+    repo: String,
+    head_repo: String,
+    head: String,
+    base: String,
+) -> AppResult<Vec<BranchReviewPull>> {
+    let name_ok = |name: &str| {
+        !name.is_empty()
+            && name != "."
+            && name != ".."
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    let (head_owner, head_repo_name) = head_repo.split_once('/').unwrap_or_default();
+    if ![owner.as_str(), repo.as_str(), head_owner, head_repo_name]
+        .into_iter()
+        .all(name_ok)
+    {
+        return Err(AppError::Other("Expected GitHub repository names".into()));
+    }
+    let token = creds::require_token()?;
+    let url = format!("{}/repos/{owner}/{repo}/pulls", github::API);
+    let head_filter = format!("{head_owner}:{head}");
+    let response = github::auth_request(&state, &token, reqwest::Method::GET, &url)
+        .query(&[
+            ("state", "open"),
+            ("head", &head_filter),
+            ("base", &base),
+            ("per_page", "100"),
+        ])
+        .send()
+        .await?;
+    let pulls: Vec<BranchReviewPull> = crate::clients::check(response).await?.json().await?;
+    let base_repo = format!("{owner}/{repo}");
+    Ok(pulls
+        .into_iter()
+        .filter(|p| {
+            p.head.name == head
+                && p.base.name == base
+                && p.head
+                    .repo
+                    .as_ref()
+                    .is_some_and(|r| r.full_name.eq_ignore_ascii_case(&head_repo))
+                && p.base
+                    .repo
+                    .as_ref()
+                    .is_some_and(|r| r.full_name.eq_ignore_ascii_case(&base_repo))
+        })
+        .collect())
+}
+
 #[tauri::command]
 pub async fn gh_list_commits(
     state: State<'_, AppState>,

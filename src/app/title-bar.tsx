@@ -1,12 +1,17 @@
 import { useNavigate } from "@tanstack/react-router";
-import { CloudOff, Download, LoaderCircle } from "lucide-react";
-import type { MouseEvent } from "react";
+import { Check, CloudOff, Download, LoaderCircle, Maximize, Palette, PanelLeft, Settings2 } from "lucide-react";
+import { type MouseEvent, useEffect, useState } from "react";
 
+import { REVIEW_THEMES } from "@/app/appearance";
 import { useOnline } from "@/app/online";
 import { useTeamsPlan } from "@/app/teams-billing";
 import { useTitleSlotValue } from "@/app/title-slot";
 import { downloadAvailableUpdate, useUpdaterState } from "@/app/updater";
 import { WorkspacePicker } from "@/app/workspace-picker";
+import { IconButton } from "@/components/icon-button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
+import { prefsStore, usePrefs } from "@/effect/services/Prefs";
 import { isNative } from "@/effect/Tauri";
 import { useAiActivity } from "@/features/pr/ai";
 import { cn } from "@/lib/utils";
@@ -20,8 +25,36 @@ import { cn } from "@/lib/utils";
 const INTERACTIVE =
   "button, a, input, textarea, select, [role='button'], [role='radio'], [role='group'], kbd";
 
-export function TitleBar() {
+let fullscreenTogglePending = false;
+
+async function toggleFullscreen() {
+  if (fullscreenTogglePending) return;
+  fullscreenTogglePending = true;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const appWindow = getCurrentWindow();
+    await appWindow.setFullscreen(!(await appWindow.isFullscreen()));
+  } catch (error) {
+    console.error("Could not toggle Reviewly fullscreen", error);
+  } finally {
+    fullscreenTogglePending = false;
+  }
+}
+
+export function TitleBar({
+  mainNavigationHidden,
+  onToggleMainNavigation,
+  settingsActive = false,
+  onToggleSettings,
+}: {
+  mainNavigationHidden: boolean;
+  onToggleMainNavigation?: () => void;
+  settingsActive?: boolean;
+  onToggleSettings?: () => void;
+}) {
   const { node } = useTitleSlotValue();
+  const appearance = usePrefs((p) => p.appearance);
+  const [themeOpen, setThemeOpen] = useState(false);
   const online = useOnline();
   const navigate = useNavigate();
   const activities = useAiActivity();
@@ -31,8 +64,23 @@ export function TitleBar() {
     [...activities].reverse().find((activity) => activity.returnTo) ?? activities.at(-1);
   const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
+  const native = isNative();
+
+  useEffect(() => {
+    if (!native) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "F11" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      if (!event.repeat) void toggleFullscreen();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [native]);
+
   const onMouseDown = (e: MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || !isNative()) return;
+    if (e.button !== 0 || !native) return;
     if ((e.target as HTMLElement).closest(INTERACTIVE)) return;
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
       e.detail === 2 ? getCurrentWindow().toggleMaximize() : getCurrentWindow().startDragging(),
@@ -47,6 +95,15 @@ export function TitleBar() {
         mac ? "pl-[84px]" : "pl-3",
       )}
     >
+      {onToggleMainNavigation ? (
+        <IconButton
+          label={mainNavigationHidden ? "Show main navigation" : "Hide main navigation"}
+          onClick={onToggleMainNavigation}
+          className="mr-1 shrink-0"
+        >
+          <PanelLeft className="size-4" aria-hidden="true" />
+        </IconButton>
+      ) : null}
       {teamsPlan ? (
         <span
           className="titlebar-plan mr-1 text-[11px] text-ink-3"
@@ -61,7 +118,9 @@ export function TitleBar() {
         </span>
       ) : null}
       <WorkspacePicker />
-      <div className="ml-3 flex min-w-0 flex-1 items-center gap-2 pr-3">{node}</div>
+      <div className="ml-3 flex min-w-0 flex-1 items-center gap-2 pr-3">
+        {settingsActive ? <span className="text-[13px] text-ink-2">Settings</span> : node}
+      </div>
       {currentActivity ? (
         currentActivity.returnTo ? (
           <button
@@ -131,6 +190,59 @@ export function TitleBar() {
           <CloudOff className="size-3.5" strokeWidth={1.75} aria-hidden />
           Offline
         </span>
+      ) : null}
+      <Popover open={themeOpen} onOpenChange={setThemeOpen}>
+        <PopoverTrigger
+          type="button"
+          aria-label="Change theme"
+          title="Change theme"
+          onMouseDown={(event) => event.stopPropagation()}
+          className={buttonVariants({
+            variant: "ghost",
+            size: "icon-sm",
+            className: "mr-2 shrink-0 text-ink-2 hover:bg-raise hover:text-ink",
+          })}
+        >
+          <Palette className="size-4" aria-hidden="true" />
+        </PopoverTrigger>
+        <PopoverPopup align="end" aria-label="Theme" className="w-40 [&_[data-slot=popover-viewport]]:p-1">
+          {REVIEW_THEMES.map(({ value, label }) => (
+            <Button
+              key={value}
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-pressed={appearance === value}
+              className="flex w-full justify-between"
+              onClick={() => {
+                prefsStore.update((prefs) => ({ ...prefs, appearance: value }));
+                setThemeOpen(false);
+              }}
+            >
+              {label}
+              {appearance === value ? <Check className="size-3.5" aria-hidden="true" /> : null}
+            </Button>
+          ))}
+        </PopoverPopup>
+      </Popover>
+      {onToggleSettings ? (
+        <IconButton
+          label={settingsActive ? "Close settings" : "Open settings"}
+          pressed={settingsActive}
+          onClick={onToggleSettings}
+          className="mr-2 shrink-0"
+        >
+          <Settings2 className="size-4" aria-hidden="true" />
+        </IconButton>
+      ) : null}
+      {native ? (
+        <IconButton
+          label="Toggle fullscreen (F11)"
+          onClick={() => void toggleFullscreen()}
+          className="mr-3 shrink-0"
+        >
+          <Maximize className="size-4" aria-hidden="true" />
+        </IconButton>
       ) : null}
     </header>
   );

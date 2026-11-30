@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { REVIEW_THEMES } from "@/app/appearance";
+import { CreditsDialog } from "@/app/credits";
 import { settingsCategoryStore, useSettingsCategory } from "@/app/settings-navigation";
 import { type TeamsBillingAccount, useTeamsBilling, useTeamsPlan } from "@/app/teams-billing";
 import { useTitleSlot } from "@/app/title-slot";
@@ -55,14 +57,19 @@ import type { TeamBilling, TeamsInbox } from "@/effect/schema";
 import {
   Ai,
   MODEL_SUGGESTIONS,
-  type Provider,
   providerName,
   PROVIDERS,
 } from "@/effect/services/Ai";
 import { AppSettings } from "@/effect/services/AppSettings";
 import { Auth, useAuth } from "@/effect/services/Auth";
 import { GitHub } from "@/effect/services/GitHub";
-import { type Prefs, prefsStore, usePrefs } from "@/effect/services/Prefs";
+import {
+  type Prefs,
+  prefsStore,
+  readAheadDestination,
+  readAheadEnabled,
+  usePrefs,
+} from "@/effect/services/Prefs";
 import { Teams, useTeams } from "@/effect/services/Teams";
 import { isNative } from "@/effect/Tauri";
 import { StackHopperArcade } from "@/features/arcade/stack-hopper";
@@ -132,6 +139,10 @@ const CATEGORIES = [
 /** Categorized preferences, with Coss controls and immediate updates. */
 export function SettingsScreen() {
   useTitleSlot(<span className="text-[13px] text-ink-2">Settings</span>, "page");
+  return <SettingsContent />;
+}
+
+export function SettingsContent() {
   const category = useSettingsCategory();
   const qc = useQueryClient();
   const prefs = usePrefs();
@@ -139,6 +150,25 @@ export function SettingsScreen() {
   const teamsPlan = useTeamsPlan();
   const set = <K extends keyof Prefs>(key: K, value: Prefs[K]) =>
     prefsStore.update((p) => ({ ...p, [key]: value }));
+  const updateAi = (patch: Partial<Prefs["ai"]>) =>
+    prefsStore.update((p) => {
+      const ai = { ...p.ai, ...patch };
+      if (readAheadDestination(ai) !== readAheadDestination(p.ai)) ai.prereadConsent = "";
+      return { ...p, ai };
+    });
+  const codexModels = useEffectQuery(
+    ["ai", "codex-models"],
+    Effect.flatMap(Ai, (ai) => ai.codexModels),
+    {
+      enabled: category === "assistant" && prefs.ai.provider === "codex",
+      staleTime: 60_000,
+      retry: false,
+    },
+  );
+  const readAheadProvider =
+    prefs.ai.provider === "openai"
+      ? prefs.ai.baseUrl.trim() || "the OpenAI-compatible endpoint you configure"
+      : PROVIDERS.find(([id]) => id === prefs.ai.provider)?.[1] ?? prefs.ai.provider;
 
   return (
     <Tabs
@@ -190,7 +220,13 @@ export function SettingsScreen() {
               </div>
             </header>
             <Section title="Behaviour">
-              <Field label="Open on" hint="The screen the window starts on.">
+              <Toggle
+                label="Restore previous session"
+                hint="Reopen the last screen and return to where you were reading in a review."
+                checked={prefs.restoreSession}
+                onChange={(value) => set("restoreSession", value)}
+              />
+              <Field label="Open on" hint="The startup screen when there is no session to restore.">
                 <Choice
                   inline
                   value={prefs.landing}
@@ -272,7 +308,7 @@ export function SettingsScreen() {
                   onChange={(v) => set("appearance", v)}
                   options={[
                     { value: "dark", label: "Dark" },
-                    { value: "light", label: "Light" },
+                    ...REVIEW_THEMES,
                     { value: "system", label: "System" },
                     { value: "sunset", label: "Sunset" },
                     { value: "stellarium", label: "Stellarium" },
@@ -426,10 +462,10 @@ export function SettingsScreen() {
                 onChange={(v) => set("threadsBeside", v)}
               />
               <Toggle
-                label="Mark files read as you scroll past them"
-                hint="Mark a file as read when you reach its end. Press V to toggle it manually."
-                checked={prefs.autoMarkRead}
-                onChange={(v) => set("autoMarkRead", v)}
+                label="Mark files Viewed as you scroll"
+                hint="Mark a file Viewed when you scroll through its diff."
+                checked={prefs.autoMarkViewedOnScroll}
+                onChange={(value) => set("autoMarkViewedOnScroll", value)}
               />
               <Toggle
                 label="Hide whitespace-only changes"
@@ -454,6 +490,12 @@ export function SettingsScreen() {
                 hint="One more step between the button and GitHub."
                 checked={prefs.confirmBeforeSubmit}
                 onChange={(v) => set("confirmBeforeSubmit", v)}
+              />
+              <Toggle
+                label="Enable check reruns"
+                hint="Allows reruns from the Checks tab. A fine-grained token needs Actions write access for that repository."
+                checked={prefs.actionsReruns}
+                onChange={(v) => set("actionsReruns", v)}
               />
               <Toggle
                 label="A review on a draft marks it ready"
@@ -506,27 +548,45 @@ export function SettingsScreen() {
                   <Choice
                     inline
                     value={prefs.ai.provider}
-                    onChange={(v) => set("ai", { ...prefs.ai, provider: v })}
+                    onChange={(provider) => updateAi({ provider })}
                     options={PROVIDERS.map(([value, label]) => ({ value, label }))}
                   />
                 )}
                 <ProviderStatus provider={prefs.ai.provider} ai={prefs.ai} />
               </Field>
+              {prefs.ai.keyNeedsRotation ? (
+                <div className="flex items-center gap-3 text-[12px] text-ink-2" role="status">
+                  <p>
+                    Your old AI API key was stored in plain text. Rotate it with your provider
+                    and save the replacement in Reviewly.
+                  </p>
+                  <Button variant="ghost" size="sm" onClick={() => updateAi({ keyNeedsRotation: false })}>
+                    Dismiss
+                  </Button>
+                </div>
+              ) : null}
               <Field
                 label="Model"
                 hint={
                   prefs.ai.provider === "openai"
                     ? "The model id the endpoint expects."
-                    : "Leave empty for the CLI’s own default."
+                    : "Choose a suggestion or type a custom model ID. Leave empty for the CLI’s default."
                 }
               >
                 <Autocomplete
-                  items={MODEL_SUGGESTIONS[prefs.ai.provider as Provider]}
+                  items={
+                    prefs.ai.provider === "codex"
+                      ? codexModels.data ?? MODEL_SUGGESTIONS.codex
+                      : MODEL_SUGGESTIONS[prefs.ai.provider]
+                  }
                   value={prefs.ai.model}
-                  onValueChange={(value) => set("ai", { ...prefs.ai, model: value })}
+                  mode={prefs.ai.provider === "codex" ? "none" : "list"}
+                  openOnInputClick={prefs.ai.provider === "codex" && !!codexModels.data?.length}
+                  onValueChange={(model) => updateAi({ model })}
                 >
                   <AutocompleteInput
                     size="sm"
+                    showTrigger={prefs.ai.provider === "codex" && !!codexModels.data?.length}
                     placeholder={
                       prefs.ai.provider === "openai" ? "e.g. llama3.1" : "Provider default"
                     }
@@ -542,6 +602,11 @@ export function SettingsScreen() {
                     </AutocompleteList>
                   </AutocompletePopup>
                 </Autocomplete>
+                {prefs.ai.provider === "codex" &&
+                (codexModels.isError || codexModels.isSuccess) &&
+                !codexModels.data?.length ? (
+                  <p className="text-[12px] text-ink-3">Codex model suggestions are unavailable.</p>
+                ) : null}
               </Field>
               {prefs.ai.provider === "openai" ? (
                 <>
@@ -553,8 +618,7 @@ export function SettingsScreen() {
                           variant="outline"
                           size="sm"
                           onClick={() =>
-                            set("ai", {
-                              ...prefs.ai,
+                            updateAi({
                               baseUrl: p.baseUrl,
                               model: prefs.ai.model || p.model,
                             })
@@ -572,19 +636,11 @@ export function SettingsScreen() {
                     <Input
                       size="sm"
                       value={prefs.ai.baseUrl}
-                      onChange={(e) => set("ai", { ...prefs.ai, baseUrl: e.target.value })}
+                      onChange={(e) => updateAi({ baseUrl: e.target.value })}
                       placeholder="http://localhost:11434/v1"
                     />
                   </Field>
-                  <Field label="API key" hint="Local servers need none.">
-                    <Input
-                      size="sm"
-                      type="password"
-                      value={prefs.ai.apiKey}
-                      onChange={(e) => set("ai", { ...prefs.ai, apiKey: e.target.value })}
-                      autoComplete="off"
-                    />
-                  </Field>
+                  <AiKeyField />
                 </>
               ) : null}
               <Field
@@ -598,7 +654,7 @@ export function SettingsScreen() {
                 <Choice
                   inline
                   value={String(prefs.ai.timeoutSecs)}
-                  onChange={(v) => set("ai", { ...prefs.ai, timeoutSecs: Number(v) })}
+                  onChange={(v) => updateAi({ timeoutSecs: Number(v) })}
                   options={[
                     { value: "0", label: "auto" },
                     { value: "120", label: "2 min" },
@@ -615,14 +671,26 @@ export function SettingsScreen() {
                     : "Once per pull request, when the provider answers from this machine."
                 }
                 checked={prefs.ai.autoTour}
-                onChange={(v) => set("ai", { ...prefs.ai, autoTour: v })}
+                onChange={(autoTour) => updateAi({ autoTour })}
               />
               <Toggle
                 label="Read ahead"
-                hint="The first pull requests of the Inbox get one paragraph from the model in the background, one at a time. A peek (space) shows it."
-                checked={prefs.ai.preread}
-                onChange={(v) => set("ai", { ...prefs.ai, preread: v })}
+                hint={`Opening the Inbox can send pull request descriptions and diff excerpts to ${readAheadProvider} for background summaries.${prefs.ai.provider === "openai" ? "" : " The CLI can forward this content to its configured service."}`}
+                checked={readAheadEnabled(prefs.ai)}
+                disabled={!readAheadDestination(prefs.ai)}
+                onChange={(enabled) =>
+                  updateAi({
+                    prereadConsent: enabled ? readAheadDestination(prefs.ai) : "",
+                    prereadNeedsConsent: false,
+                  })
+                }
               />
+              {prefs.ai.prereadNeedsConsent ? (
+                <p className="text-[12px] text-ink-3">
+                  Read ahead was enabled under the old default. Turn it on to allow background
+                  summaries with this provider.
+                </p>
+              ) : null}
               <CossField className="settings-instructions">
                 <div className="settings-instructions-heading">
                   <div>
@@ -635,7 +703,7 @@ export function SettingsScreen() {
                 </div>
                 <Textarea
                   value={prefs.ai.instructions}
-                  onChange={(e) => set("ai", { ...prefs.ai, instructions: e.target.value })}
+                  onChange={(e) => updateAi({ instructions: e.target.value })}
                   rows={5}
                   placeholder={
                     "- Migrations must be reversible.\n- Document public API changes.\n- Flag missing tests for critical paths."
@@ -828,6 +896,7 @@ export function SettingsScreen() {
 /** The version, the source, the updater, and the release notes. */
 function About() {
   const [version, setVersion] = useState<string | null>(null);
+  const [creditsOpen, setCreditsOpen] = useState(false);
   useEffect(() => {
     if (!isNative()) return;
     void import("@tauri-apps/api/app")
@@ -850,6 +919,9 @@ function About() {
         <Button variant="ghost" size="sm" onClick={openWhatsNew}>
           What’s new
         </Button>
+        <Button variant="ghost" size="sm" onClick={() => setCreditsOpen(true)}>
+          Credits
+        </Button>
         <Button
           variant="ghost"
           size="sm"
@@ -858,6 +930,7 @@ function About() {
           Source on GitHub
         </Button>
       </div>
+      <CreditsDialog open={creditsOpen} onOpenChange={setCreditsOpen} />
     </div>
   );
 }
@@ -1430,11 +1503,13 @@ function Toggle({
   label,
   hint,
   checked,
+  disabled,
   onChange,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
@@ -1443,7 +1518,7 @@ function Toggle({
         <FieldLabel>{label}</FieldLabel>
         {hint ? <FieldDescription>{hint}</FieldDescription> : null}
       </div>
-      <Switch checked={checked} onCheckedChange={onChange} aria-label={label} />
+      <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} aria-label={label} />
     </CossField>
   );
 }
@@ -1600,6 +1675,75 @@ const OPENAI_PRESETS = [
   { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-chat" },
   { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
 ];
+
+function AiKeyField() {
+  const qc = useQueryClient();
+  const queryKey = ["ai", "key-status"] as const;
+  const status = useEffectQuery(queryKey, Effect.flatMap(Ai, (ai) => ai.keyStatus), { retry: false });
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async (key?: string) => {
+    setBusy(true);
+    try {
+      await run(Effect.flatMap(Ai, (ai) => key === undefined ? ai.clearKey : ai.setKey(key)));
+      setDraft("");
+      qc.setQueryData(queryKey, key !== undefined);
+    } catch (error) {
+      toast.fail(key === undefined ? "Could not clear the AI API key" : "Could not save the AI API key", error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Field label="API key" hint="Stored in your OS credential store. Local servers may work without a key.">
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (draft.trim() && !busy && !status.isFetching) void save(draft.trim());
+        }}
+      >
+        <Input
+          size="sm"
+          type="password"
+          aria-label="AI API key"
+          placeholder={status.data ? "Enter replacement key" : "Enter API key"}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          autoComplete="off"
+          disabled={busy}
+        />
+        <Button size="sm" variant="outline" type="submit" disabled={busy || status.isFetching || !draft.trim()}>
+          {status.data ? "Replace key" : "Save key"}
+        </Button>
+        {status.data || status.isError ? (
+          <Button
+            size="sm"
+            variant="outline"
+            type="button"
+            disabled={busy || status.isFetching}
+            onClick={() => void save()}
+          >
+            Clear key
+          </Button>
+        ) : null}
+        {status.isError ? (
+          <p role="alert" className="w-full text-[12px] text-del">
+            {status.error.message}{" "}
+            <button type="button" className="underline" onClick={() => void status.refetch()}>
+              Retry
+            </button>
+          </p>
+        ) : (
+          <p role="status" className="w-full text-[12px] text-ink-3">
+            {status.isPending ? "Checking the credential store…" : status.data ? "Key saved." : "No key saved."}
+          </p>
+        )}
+      </form>
+    </Field>
+  );
+}
+
 const INSTALL: Record<string, string> = {
   cursor: "curl https://cursor.com/install -fsS | bash && cursor-agent login",
   claude: "npm i -g @anthropic-ai/claude-code",

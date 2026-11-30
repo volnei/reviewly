@@ -1,13 +1,4 @@
 import { toast } from "@/app/toast";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -30,7 +21,7 @@ import {
   MenuTrigger,
 } from "@/components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import { isNative } from "@/effect/Tauri";
+import { hasBackend, isNative } from "@/effect/Tauri";
 import { type AppServices, run, useEffectQuery } from "@/effect/runtime";
 import type * as S from "@/effect/schema";
 import { Git } from "@/effect/services/Git";
@@ -43,6 +34,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Effect } from "effect";
 import { Ellipsis, GitMerge } from "lucide-react";
 import { useCallback, useState } from "react";
+import { ConflictResolution } from "./conflict-resolution";
 import { isReviewablePull } from "./model";
 
 const METHODS: ReadonlyArray<{ value: MergeMethod; label: string; hint: string }> = [
@@ -227,7 +219,7 @@ export function MoreMenu({
               {pull.draft ? "Ready for review" : "Mark as draft"}
             </MenuItem>
           ) : null}
-          {open && pull.mergeable === false && clone ? (
+          {open && pull.mergeable === false && clone && hasBackend() ? (
             <MenuItem onClick={() => setResolving(true)}>
               Resolve conflicts with the model…
             </MenuItem>
@@ -346,42 +338,20 @@ export function MoreMenu({
           )}
         </MenuPopup>
       </Menu>
-      <AlertDialog open={resolving} onOpenChange={setResolving}>
-        <AlertDialogPopup className="max-w-[480px] rounded-xl border-edge bg-popover">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-[15px] font-medium text-ink">
-              Resolve the conflicts with the model?
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-[12.5px] text-ink-3">
-              In your clone it checks out #{pull.number}, merges{" "}
-              <span className="mono">{pull.base.ref}</span>, edits every conflict keeping both
-              sides’ intent, runs the build and the tests, commits the merge and pushes to the
-              branch. It needs push access. The clone:{" "}
-              <span className="mono text-ink-2">{clone}</span>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="px-6 pb-5">
-            <AlertDialogClose className="h-7 rounded-md px-2.5 text-[12.5px] text-ink-2 hover:bg-raise">
-              Not yet
-            </AlertDialogClose>
-            <button
-              type="button"
-              onClick={() => {
-                setResolving(false);
-                if (clone)
-                  void act(
-                    "Resolving conflicts",
-                    gh((g) => g.resolveConflicts(clone, prRef.number, pull.base.ref)),
-                    "Conflicts resolved and pushed",
-                  );
-              }}
-              className="h-7 rounded-md border border-ink bg-ink px-3 text-[12.5px] font-medium text-[#141414]"
-            >
-              Resolve and push
-            </button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
+      {clone && hasBackend() ? (
+        <ConflictResolution
+          key={`${prRef.owner}/${prRef.repo}#${prRef.number}`}
+          prRef={prRef}
+          pull={pull}
+          clone={clone}
+          open={resolving}
+          onOpenChange={setResolving}
+          onPushed={async () => {
+            await onRefresh();
+            void syncPrs(qc, [`${prRef.owner}/${prRef.repo}`]);
+          }}
+        />
+      ) : null}
       <MergeDialog
         open={merge}
         onOpenChange={setMerge}

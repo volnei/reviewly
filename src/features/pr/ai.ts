@@ -25,12 +25,13 @@ export function prContext(
   pull: S.PullDetail,
   files: ReadonlyArray<S.PullFile>,
   ref: PrRef,
+  localBranch = false,
 ): string {
   return buildReviewContext(
     pull as unknown as PullDetail,
     [...files] as unknown as PullFile[],
     `${ref.owner}/${ref.repo}`,
-    ref.number,
+    localBranch ? undefined : ref.number,
   );
 }
 
@@ -156,7 +157,8 @@ export function startBackground(
   label: string,
   onDone?: (text: string) => void,
   returnTo?: AiActivityEntry["returnTo"],
-): void {
+  requiredConsent?: string,
+): Promise<void> {
   cancelBackground(key);
   let acc = "";
   setRun(key, { text: "", running: true, error: null, progress: null });
@@ -164,16 +166,22 @@ export function startBackground(
   const program = Stream.runForEach(
     Stream.unwrap(
       Effect.map(Ai, (ai) =>
-        ai.stream(key, prompt, cwd ?? undefined, (progress) => {
-          const current = runs.get(key);
-          if (current?.running)
-            setRun(key, {
-              ...current,
-              progress: current.progress
-                ? { ...current.progress, ...progress }
-                : progress,
-            });
-        }),
+        ai.stream(
+          key,
+          prompt,
+          cwd ?? undefined,
+          (progress) => {
+            const current = runs.get(key);
+            if (current?.running)
+              setRun(key, {
+                ...current,
+                progress: current.progress
+                  ? { ...current.progress, ...progress }
+                  : progress,
+              });
+          },
+          requiredConsent,
+        ),
       ),
     ),
     (delta) =>
@@ -189,7 +197,7 @@ export function startBackground(
   );
   const f = runtime.runFork(program);
   fibers.set(key, f);
-  void runtime.runPromiseExit(Fiber.join(f)).then((exit) => {
+  return runtime.runPromiseExit(Fiber.join(f)).then((exit) => {
     if (fibers.get(key) !== f) return; // cancelled or superseded
     fibers.delete(key);
     removeActivity(key);

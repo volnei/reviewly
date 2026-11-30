@@ -14,7 +14,12 @@ export interface Store<T> {
   readonly subscribe: (l: () => void) => () => void;
 }
 
-export function persistedStore<T>(name: string, fallback: T, decode: (raw: unknown) => T): Store<T> {
+export function persistedStore<T>(
+  name: string,
+  fallback: T,
+  decode: (raw: unknown) => T,
+  serialize: (value: T) => string = JSON.stringify,
+): Store<T> {
   const key = storageKey(name);
   const listeners = new Set<() => void>();
   let current: T = fallback;
@@ -49,7 +54,7 @@ export function persistedStore<T>(name: string, fallback: T, decode: (raw: unkno
       if (next === current) return;
       current = next;
       try {
-        localStorage.setItem(key, JSON.stringify(next));
+        localStorage.setItem(key, serialize(next));
       } catch {
         /* private mode, quota: the session still works */
       }

@@ -4,6 +4,7 @@ pub mod app;
 pub mod attachments;
 pub mod auth;
 pub mod comments;
+pub mod conflict_resolution;
 pub mod environments;
 pub mod git;
 pub mod monorepo;

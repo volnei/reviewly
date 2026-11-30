@@ -337,6 +337,21 @@ export const PullDetail = S.Struct({
 });
 export type PullDetail = typeof PullDetail.Type;
 
+export const ConflictResolution = S.Struct({
+  id: S.String,
+  head_repository: S.String,
+  head_branch: S.String,
+  head_diff: S.String,
+  base_diff: S.String,
+  files: S.Array(S.String),
+  checks: S.Array(S.Struct({
+    command: S.String,
+    status: S.Literals(["passed", "failed", "skipped", "unavailable"]),
+    output: S.String,
+  })),
+});
+export type ConflictResolution = typeof ConflictResolution.Type;
+
 export const PullFile = S.Struct({
   sha: S.NullOr(S.String),
   filename: S.String,
@@ -348,6 +363,33 @@ export const PullFile = S.Struct({
   previous_filename: S.NullOr(S.String),
 });
 export type PullFile = typeof PullFile.Type;
+
+export const LocalBranchReviewRefs = S.Struct({
+  current: S.String,
+  defaultBase: S.NullOr(S.String),
+  refs: S.Array(S.String),
+  remotes: S.Array(S.Struct({ name: S.String, url: S.String, pushUrl: S.String })),
+});
+export type LocalBranchReviewRefs = typeof LocalBranchReviewRefs.Type;
+
+export const LocalBranchRevision = S.Struct({ headSha: S.String, baseSha: S.String });
+export type LocalBranchRevision = typeof LocalBranchRevision.Type;
+
+export const LocalBranchReview = S.Struct({
+  ...LocalBranchRevision.fields,
+  mergeBase: S.String,
+  files: S.Array(PullFile),
+});
+export type LocalBranchReview = typeof LocalBranchReview.Type;
+
+export const BranchReviewPull = S.Struct({
+  number: S.Number,
+  title: S.String,
+  html_url: S.String,
+  head: S.Struct({ ...BranchRef.fields, repo: S.NullOr(S.Struct({ full_name: S.String })) }),
+  base: S.Struct({ ...BranchRef.fields, repo: S.NullOr(S.Struct({ full_name: S.String })) }),
+});
+export type BranchReviewPull = typeof BranchReviewPull.Type;
 
 /** One review comment; threads are rebuilt from `in_reply_to_id`. */
 export const ReviewComment = S.Struct({

@@ -6,9 +6,8 @@ name: release
 #
 #   git tag v0.2.0 && git push origin v0.2.0
 #
-# macOS builds on your self-hosted Mac (free, no 10x macOS billing); Linux and
-# Windows build on GitHub-hosted runners (1x / 2x). The release is created as a
-# DRAFT — review the assets, then publish it.
+# The hosted builds upload to a draft. Publish it only after the workflow has
+# finished renaming assets and verifying the downloaded bytes.
 on:
   push:
     tags: ["v*"]
@@ -18,12 +17,18 @@ on:
         description: "Version tag to build and release (e.g. v0.2.0). Created on the current commit if it doesn't exist."
         required: true
 
-# tauri-action needs write access to create the release and upload assets.
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +49,9 @@ jobs:
             args: ""
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       # --- Linux system dependencies (GitHub-hosted only) ---
       - name: Install Linux system dependencies
@@ -64,19 +71,19 @@ jobs:
 
       # --- Toolchains (all runners are GitHub-hosted) ---
       - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Add macOS universal targets
         if: matrix.platform == 'macos'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "./src-tauri -> target"
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           # `bun lint` lives on the official canary channel for now. The
           # channel name is supported by setup-bun; a raw revision is not.
@@ -86,8 +93,22 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected a vMAJOR.MINOR.PATCH tag"; exit 1; }
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          target=$(awk 'END { print $1 }' <<< "$refs")
+          if [ -n "$target" ] && [ "$target" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG points to $target, not this workflow's commit $GITHUB_SHA"
+            exit 1
+          fi
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .draft")
+          if [ "$release" = false ]; then
+            echo "::error::$TAG is already published"
+            exit 1
+          fi
           expected="${TAG#v}"
           package_version=$(bun -e 'console.log(require("./package.json").version)')
           tauri_version=$(bun -e 'console.log(require("./src-tauri/tauri.conf.json").version)')
@@ -105,8 +126,27 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and publish release
-        uses: tauri-apps/tauri-action@v0
+      - name: Configure this repository's updater
+        shell: bash
+        env:
+          UPDATER_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          # shellcheck disable=SC2016
+          bun -e '
+            const config = "src-tauri/tauri.conf.json";
+            const key = process.env.UPDATER_PUBLIC_KEY?.trim();
+            if (!key) throw new Error("Set the TAURI_SIGNING_PUBLIC_KEY repository variable");
+            const value = await Bun.file(config).json();
+            value.plugins.updater.pubkey = key;
+            value.plugins.updater.endpoints = [
+              `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/releases/latest/download/latest.json`,
+            ];
+            await Bun.write(config, JSON.stringify(value, null, 2) + "\n");
+          '
+
+      - name: Build and upload to the draft
+        id: build
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Updater artifact signing (all platforms). `createUpdaterArtifacts`
@@ -141,8 +181,35 @@ jobs:
           releaseName: "Reviewly ${{ inputs.tag || github.ref_name }}"
           releaseBody: "Download the installer for your platform below."
           releaseDraft: true
+          releaseCommitish: ${{ github.sha }}
+          includeUpdaterJson: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: List checksums of local bundle files
+        shell: bash
+        env:
+          ARTIFACTS: ${{ steps.build.outputs.artifactPaths }}
+        run: |
+          # shellcheck disable=SC2016
+          bun -e '
+            import { statSync } from "node:fs";
+            import { basename, join } from "node:path";
+            const files = [...new Set(JSON.parse(process.env.ARTIFACTS))].filter(path => statSync(path).isFile());
+            if (!files.length) throw new Error("No local bundle files to attest");
+            const lines = [];
+            for (const path of files) {
+              const sha = new Bun.CryptoHasher("sha256");
+              for await (const chunk of Bun.file(path).stream()) sha.update(chunk);
+              lines.push(`${sha.digest("hex")}  ${basename(path)}`);
+            }
+            await Bun.write(join(process.env.RUNNER_TEMP, "reviewly-checksums.txt"), lines.join("\n") + "\n");
+          '
+
+      - name: Attest the local installers and updater payloads
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: ${{ runner.temp }}/reviewly-checksums.txt
 
       # Mirror the built installers to the PUBLIC site repo (volnei/reviewly-app)
       # so the landing-page download links work for everyone — this repo is
@@ -150,6 +217,7 @@ jobs:
       # stored as the SITE_RELEASE_TOKEN secret. Inert (skips) until that exists.
       # Creates a DRAFT release there so you publish it on launch.
       - name: Publish installers to the public site repo
+        if: github.repository == 'volnei/reviewly'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.SITE_RELEASE_TOKEN }}
@@ -165,13 +233,13 @@ jobs:
                  --title "Reviewly $TAG" \
                  --notes "Download the installer for your platform below." \
                  --draft || true
-          files=$(find src-tauri/target -type f \( \
+          files=()
+          while IFS= read -r -d '' file; do files+=("$file"); done < <(find src-tauri/target -type f \( \
             -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" \
             -o -name "*-setup.exe" -o -name "*.AppImage" -o -name "*.deb" \
-            -o -name "*.rpm" \) 2>/dev/null)
-          if [ -n "$files" ]; then
-            echo "Uploading to $SITE_REPO@$TAG:"; echo "$files"
-            gh release upload "$TAG" --repo "$SITE_REPO" --clobber $files
+            -o -name "*.rpm" \) -print0 2>/dev/null)
+          if [ "${#files[@]}" -gt 0 ]; then
+            gh release upload "$TAG" --repo "$SITE_REPO" --clobber "${files[@]}"
           else
             echo "No installers found to upload."
           fi
@@ -184,6 +252,10 @@ jobs:
   rename-assets:
     needs: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Rename installers & fix the updater manifest
         env:
@@ -193,9 +265,9 @@ jobs:
         run: |
           set -euo pipefail
           VER="${TAG#v}"
-          rid=$(gh api "repos/$REPO/releases" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          rid=$(gh api --paginate "repos/$REPO/releases" --jq ".[] | select(.tag_name==\"$TAG\" and .draft) | .id")
+          [ -n "$rid" ] || { echo "::error::No draft release found for $TAG"; exit 1; }
           echo "release $rid ($TAG)"
-          declare -A MAP
           while IFS=$'\t' read -r id name; do
             case "$name" in
               *.dmg)       new="Reviewly-$VER-macos.dmg" ;;
@@ -207,8 +279,12 @@ jobs:
               *) continue ;;  # leave *.app.tar.gz, *.sig, latest.json
             esac
             [ "$name" = "$new" ] && continue
+            # A full rerun uploads raw filenames again after the previous draft was renamed.
+            previous=$(gh api "repos/$REPO/releases/$rid/assets" --jq ".[] | select(.name == \"$new\") | .id")
+            if [ -n "$previous" ]; then
+              gh api -X DELETE "repos/$REPO/releases/assets/$previous"
+            fi
             gh api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$new" >/dev/null
-            MAP["$name"]="$new"
             echo "renamed $name -> $new"
           done < <(gh api "repos/$REPO/releases/$rid/assets" --jq '.[] | "\(.id)\t\(.name)"')
           # Rebuild latest.json FROM SCRATCH — deterministic, so it can never go
@@ -281,13 +357,40 @@ jobs:
           [ -n "$oldid" ] && gh api -X DELETE "repos/$REPO/releases/assets/$oldid" >/dev/null || true
           newid=$(gh api "repos/$REPO/releases/$rid/assets" --jq '.[] | select(.name=="latest.json.new") | .id')
           gh api -X PATCH "repos/$REPO/releases/assets/$newid" -f name="latest.json" >/dev/null
-          # End-to-end verify: download the LIVE asset back and confirm it's the
-          # manifest we built (version + renamed URLs). Fail loud, never silent.
-          gh release download "$TAG" --repo "$REPO" --pattern latest.json --dir "$RUNNER_TEMP/verify" --clobber
-          jq -e --arg v "$VER" '
-            .version == $v
-            and (.platforms["linux-x86_64"].url         | endswith("Reviewly-" + $v + "-linux.AppImage"))
-            and (.platforms["windows-x86_64-nsis"].url   | endswith("Reviewly-" + $v + "-windows-setup.exe"))
-          ' "$RUNNER_TEMP/verify/latest.json" >/dev/null \
-            || { echo "::error::latest.json on the release does not match the built manifest"; exit 1; }
-          echo "latest.json rebuilt from scratch & verified for renamed installers"
+      - name: Attest the updater manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: latest.json
+
+      - name: Verify the final draft assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          # Verify the exact bytes downloaded from the draft before a maintainer publishes.
+          verify_dir="$RUNNER_TEMP/verify"
+          gh release download "$TAG" --repo "$REPO" --pattern '*' --dir "$verify_dir"
+          cmp latest.json "$verify_dir/latest.json"
+          while IFS= read -r expected; do
+            [ -s "$verify_dir/$expected" ] || { echo "::error::Draft missing $expected"; exit 1; }
+          done < <(jq -r '[.platforms[].url | split("/")[-1]] | unique[]' latest.json)
+          [ -s "$verify_dir/Reviewly-$VER-macos.dmg" ] || { echo "::error::Draft missing macOS DMG"; exit 1; }
+
+          for asset in "$verify_dir"/*; do
+            verified=false
+            for delay in 0 2 5 10; do
+              sleep "$delay"
+              if gh attestation verify "$asset" --repo "$REPO" \
+                --signer-workflow "$REPO/.github/workflows/release.yml" \
+                --source-digest "$GITHUB_SHA" --deny-self-hosted-runners; then
+                verified=true
+                break
+              fi
+            done
+            [ "$verified" = true ] || { echo "::error::Unverified draft asset: $asset"; exit 1; }
+          done
+          echo "Draft $TAG verified. Confirm immutable releases are enabled before publishing." >> "$GITHUB_STEP_SUMMARY"
