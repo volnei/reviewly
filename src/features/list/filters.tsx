@@ -299,16 +299,17 @@ export function applyFilter(items: ReadonlyArray<Ranked>, f: ListFilter): Ranked
 
 /**
  * A PR filter decides which stacks are relevant, not which dependency layers
- * may disappear. Once one layer matches, keep the complete visible stack so a
- * consumer is never shown without the foundation it depends on.
+ * may disappear. Keep the eligible layers of matching stacks together. Drafts
+ * enter the PR discovery list only when the status filter includes them.
  */
 export function applyFilterWithStacks(items: ReadonlyArray<Ranked>, f: ListFilter): Ranked[] {
-  const matches = applyFilter(items, f);
+  const eligible = f.statuses.has("draft") ? items : items.filter((item) => prStatusOf(item) !== "draft");
+  const matches = applyFilter(eligible, f);
   const matchedIds = new Set(matches.map((item) => item.id));
   const matchedStacks = new Set(
     matches.flatMap((item) => (item.stack ? [`${item.repo}#stack${item.stack.number}`] : [])),
   );
-  return items.filter(
+  return eligible.filter(
     (item) =>
       matchedIds.has(item.id) ||
       (item.stack && matchedStacks.has(`${item.repo}#stack${item.stack.number}`)),
@@ -321,6 +322,13 @@ const toggle = <T,>(set: ReadonlySet<T>, v: T): Set<T> => {
   else n.add(v);
   return n;
 };
+
+export function toggleDraftStatus(statuses: ReadonlySet<PrStatus>): ReadonlySet<PrStatus> {
+  const next = new Set<PrStatus>(statuses.size ? statuses : ["open"]);
+  if (!next.delete("draft")) next.add("draft");
+  if (next.size === 1 && next.has("open")) next.clear();
+  return next;
+}
 
 /** Off → include → exclude → off. */
 const cycle = (m: ReadonlyMap<string, Tri>, l: string): Map<string, Tri> => {
@@ -376,6 +384,7 @@ type FilterShow = {
   kinds?: boolean;
   verdicts?: boolean;
   statuses?: boolean;
+  includeDrafts?: boolean;
   labels?: boolean;
   authors?: boolean;
   codeOwners?: boolean;
@@ -646,6 +655,23 @@ export function FilterBar({
         <FilterPicker
           fields={fields}
           filter={filter}
+          quickFilter={
+            show.includeDrafts ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="mb-2 w-full justify-start"
+                aria-pressed={filter.statuses.has("draft")}
+                onClick={() => set({ statuses: toggleDraftStatus(filter.statuses) })}
+              >
+                <span className="filter-check" aria-hidden="true">
+                  {filter.statuses.has("draft") ? <Check size={13} /> : null}
+                </span>
+                Include drafts
+              </Button>
+            ) : null
+          }
           footer={
             naming ? (
               <form
@@ -765,6 +791,7 @@ function FilterPicker({
   fields,
   filter,
   trigger,
+  quickFilter,
   footer,
   initial,
   compact = false,
@@ -772,6 +799,7 @@ function FilterPicker({
   fields: FilterField[];
   filter: ListFilter;
   trigger: ReactNode;
+  quickFilter?: ReactNode;
   footer?: ReactNode;
   initial?: string;
   compact?: boolean;
@@ -797,6 +825,7 @@ function FilterPicker({
         {trigger}
       </PopoverTrigger>
       <PopoverPopup align="start" className="filter-picker-popup">
+        {quickFilter}
         <div className="filter-picker-layout">
           <div className="filter-field-list" role="group" aria-label="Filter fields">
             {fields.map((f) => (

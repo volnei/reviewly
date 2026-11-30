@@ -8,6 +8,7 @@ import {
   isFiltering,
   savedViewPath,
   serializeFilter,
+  toggleDraftStatus,
 } from "../src/features/list/filters";
 
 const pr = (id: string, patch: Partial<Ranked> = {}): Ranked => ({
@@ -93,6 +94,16 @@ describe("Shared list filters", () => {
       "open",
       "draft",
     ]);
+  });
+  test("PR discovery hides drafts until enabled and keeps open PRs when enabling them", () => {
+    const items = [pr("open"), pr("draft", { draft: true })];
+    expect(applyFilterWithStacks(items, EMPTY_FILTER).map((item) => item.id)).toEqual(["open"]);
+
+    const statuses = toggleDraftStatus(EMPTY_FILTER.statuses);
+    const restored = deserializeFilter(serializeFilter({ ...EMPTY_FILTER, statuses }));
+    expect(applyFilterWithStacks(items, restored).map((item) => item.id)).toEqual(["open", "draft"]);
+    expect(toggleDraftStatus(restored.statuses).size).toBe(0);
+    expect([...toggleDraftStatus(new Set(["closed", "draft"]))]).toEqual(["closed"]);
   });
   test("old saved views migrate their CI flag and preserve label exclusions", () => {
     const serialized = serializeFilter({

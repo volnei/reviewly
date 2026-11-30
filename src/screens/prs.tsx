@@ -204,6 +204,7 @@ export function PrsScreen() {
           authors: true,
           codeOwners: true,
           statuses: true,
+          includeDrafts: true,
           ci: true,
           bots: true,
           stacks: true,
