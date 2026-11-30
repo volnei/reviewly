@@ -123,7 +123,11 @@ const branchReview = createRoute({
   getParentRoute: () => root,
   path: "/local/$id/review",
   beforeLoad: localOnly,
-  validateSearch: (search: Record<string, unknown>): { head?: string; base?: string } => ({
+  validateSearch: (search: Record<string, unknown>): {
+    head?: string; base?: string; suggestedHead?: string; suggestedBase?: string;
+  } => ({
+    suggestedHead: typeof search.suggestedHead === "string" ? search.suggestedHead : undefined,
+    suggestedBase: typeof search.suggestedBase === "string" ? search.suggestedBase : undefined,
     head: typeof search.head === "string" ? search.head : undefined,
     base: typeof search.base === "string" ? search.base : undefined,
   }),

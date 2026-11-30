@@ -12,7 +12,7 @@ import { Git } from "@/effect/services/Git";
 import { GitHub, splitRepo, type PrRef } from "@/effect/services/GitHub";
 import { prefsStore } from "@/effect/services/Prefs";
 import { SearchableBranchPicker } from "@/features/local/searchable-branch-picker";
-import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug, savedBranchRevision } from "@/features/pr/branch-review";
+import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug, savedBranchRevision, suggestedBranchRef } from "@/features/pr/branch-review";
 import { getReview } from "@/features/pr/review-state";
 import { fromLocalId } from "@/lib/local-id";
 
@@ -58,11 +58,19 @@ export function BranchReviewScreen() {
   useEffect(() => {
     if (!refs.data) return;
     const data = refs.data;
-    setHead(data.refs.includes(search.head ?? "") ? search.head ?? "" : data.current || data.refs[0] || "");
-    setBase(data.refs.includes(search.base ?? "") ? search.base ?? "" :
-      data.defaultBase && data.defaultBase !== data.current ? data.defaultBase :
-      data.refs.find((ref) => ref !== data.current) ?? "");
-  }, [refs.data, search.head, search.base]);
+    const initialRef = (selected: string | undefined, suggestion: string | undefined, fallback: string) =>
+      selected && data.refs.includes(selected) ? selected
+        : suggestion ? suggestedBranchRef(data, auth.host, suggestion)
+        : fallback;
+    setHead(initialRef(search.head, search.suggestedHead, data.current || data.refs[0] || ""));
+    const defaultBase = data.defaultBase && data.defaultBase !== data.current
+      ? data.defaultBase : data.refs.find((ref) => ref !== data.current) ?? "";
+    setBase(initialRef(search.base, search.suggestedBase, defaultBase));
+  }, [auth.host, refs.data, search.head, search.base, search.suggestedHead, search.suggestedBase]);
+  const missingSuggestion = refs.data && (
+    (search.suggestedHead && !suggestedBranchRef(refs.data, auth.host, search.suggestedHead)) ||
+    (search.suggestedBase && !suggestedBranchRef(refs.data, auth.host, search.suggestedBase))
+  );
   const selectedHead = search.head ?? "";
   const selectedBase = search.base ?? "";
   const key = branchReviewKey(path, selectedHead, selectedBase);
@@ -212,7 +220,9 @@ export function BranchReviewScreen() {
         <p role="alert" className="px-8 py-4 text-[13px] text-del">{String(refs.error)}</p>
       ) : (
         <p className="px-8 py-4 text-[13px] text-ink-3">
-          {refs.isPending ? "Reading branches…" : "Choose two different branches to review their committed changes."}
+          {refs.isPending ? "Reading branches…" : missingSuggestion && (!head || !base)
+            ? "Some PR branches are unavailable in this checkout. Select the refs you want to compare."
+            : "Choose two different branches to review their committed changes."}
         </p>
       )}
     </div>

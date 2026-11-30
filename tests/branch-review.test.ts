@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates, savedBranchRevision } from "@/features/pr/branch-review";
+import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates, savedBranchRevision, suggestedBranchRef } from "@/features/pr/branch-review";
 import { decodePrefs } from "@/effect/services/Prefs";
 import type { PullFile } from "@/effect/schema";
 import type { Draft } from "@/features/pr/thread";
@@ -182,4 +182,20 @@ test("restores the exact saved branch revision using full commit IDs", () => {
   expect(savedBranchRevision(`${base}:${head}`)).toEqual({ base, head });
   expect(savedBranchRevision("refs/heads/main:refs/heads/topic")).toBeNull();
   expect(savedBranchRevision(head)).toBeNull();
+});
+
+test("prefills PR branches from the matching remote and leaves unavailable fork refs empty", () => {
+  const data = {
+    current: "refs/heads/topic",
+    defaultBase: "refs/heads/main",
+    refs: ["refs/heads/topic", "refs/heads/main", "refs/remotes/origin/topic", "refs/remotes/fork/topic"],
+    remotes: [
+      { name: "origin", url: "git@github.com:org/project.git", pushUrl: "git@github.com:org/project.git" },
+      { name: "fork", url: "git@github.com:contributor/project.git", pushUrl: "git@github.com:contributor/project.git" },
+    ],
+  };
+  expect(suggestedBranchRef(data, "github.com", "CONTRIBUTOR:topic")).toBe("refs/remotes/fork/topic");
+  expect(suggestedBranchRef(data, "github.com", "org:main")).toBe("refs/heads/main");
+  expect(suggestedBranchRef(data, "github.com", "topic")).toBe("refs/heads/topic");
+  expect(suggestedBranchRef(data, "github.com", "someone-else:topic")).toBe("");
 });

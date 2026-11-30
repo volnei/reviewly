@@ -143,6 +143,24 @@ export function githubRemoteSlug(url: string, host: string): string | null {
   return /^[\w.-]+\/[\w.-]+$/.test(slug) ? slug : null;
 }
 
+/** Match GitHub's owner:branch label to a ref in the checkout. */
+export function suggestedBranchRef(data: LocalBranchReviewRefs, host: string, label: string): string {
+  const separator = label.indexOf(":");
+  const owner = separator < 0 ? null : label.slice(0, separator).toLowerCase();
+  const name = label.slice(separator + 1);
+  const refs = new Set(data.refs);
+  const ownerOf = (url: string) => githubRemoteSlug(url, host)?.split("/")[0]?.toLowerCase();
+  const local = `refs/heads/${name}`;
+  if (!owner && refs.has(local)) return local;
+  for (const remote of data.remotes) {
+    const ref = `refs/remotes/${remote.name}/${name}`;
+    if (refs.has(ref) && (!owner || ownerOf(remote.url) === owner)) return ref;
+  }
+  const origin = data.remotes.find((remote) => remote.name === "origin") ?? data.remotes[0];
+  return refs.has(local) && origin && (ownerOf(origin.url) === owner || ownerOf(origin.pushUrl) === owner)
+    ? local : "";
+}
+
 /** A tracked ref only inherits PR titles from its own GitHub remote. */
 export function branchPullTitles(
   refs: ReadonlyArray<string>,

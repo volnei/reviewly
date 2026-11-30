@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Columns2,
   ExternalLink,
+  GitCompareArrows,
   Moon,
   PanelLeftClose,
   RefreshCw,
@@ -42,7 +43,7 @@ import { anchorDraft, commentVersion, formatInlineDrafts, mapDraft } from "@/fea
 import { BranchReviewLink, currentPullDiff } from "@/features/pr/branch-review-link";
 import { AskDrawer } from "@/features/pr/ask";
 import { AutoFixButton } from "@/features/pr/autofix";
-import { useLocalClone } from "@/features/pr/clone";
+import { useLocalCloneLookup } from "@/features/pr/clone";
 import { SubmitDialog, SubmitReviewButton } from "@/features/pr/decide";
 import { lineId } from "@/features/pr/diff";
 import { EditableTitle } from "@/features/pr/editable";
@@ -74,6 +75,8 @@ import { hunkStarts } from "@/features/pr/virtual-diff";
 import { useWorkspace } from "@/features/pr/workspace";
 import type { AiAction } from "@/lib/ai-actions";
 import { copyNamedLink } from "@/lib/clipboard";
+import { toLocalId } from "@/lib/local-id";
+import { APP_STORE } from "@/lib/edition";
 import { readingMinutes } from "@/lib/estimate";
 import type { GuidedPlan, GuidedStep } from "@/lib/guided";
 import { boundaryCrossings, dependentsOf, ownerOf } from "@/lib/monorepo";
@@ -250,7 +253,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const scrollRef = useRef<HTMLDivElement>(null);
   const readNavigation = useRef<ReadNavigation | null>(null);
 
-  const githubClone = useLocalClone(ref.owner, ref.repo, !branch);
+  const { path: githubClone, loading: findingClone } = useLocalCloneLookup(ref.owner, ref.repo, !branch);
   const clone = branch?.path ?? githubClone;
   const stack = useStack(ref, origin, !branch);
   const reviewable = !branch && isReviewablePull(pull);
@@ -1602,6 +1605,33 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
                 <span className="pr-ai-review-dot size-1.5 rounded-full" aria-hidden />
               ) : null}
             </Button>
+            {!APP_STORE && !branch && pull ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="pr-header-action"
+                disabled={findingClone}
+                onClick={() => {
+                  if (!githubClone) {
+                    toast.act("Add a local checkout to compare branches", "Local repositories",
+                      () => void navigate({ to: "/local" }));
+                    return;
+                  }
+                  void navigate({
+                    to: "/local/$id/review",
+                    params: { id: toLocalId(githubClone) },
+                    search: {
+                      suggestedHead: pull.head.label ?? pull.head.ref,
+                      suggestedBase: pull.base.label ?? pull.base.ref,
+                    },
+                  });
+                }}
+              >
+                <GitCompareArrows className="size-4" aria-hidden="true" />
+                Compare branches
+              </Button>
+            ) : null}
             {branch && pull ? (
               <BranchReviewLink branchKey={prKey} head={branch.head} base={branch.base} remotes={branch.remotes} files={files} />
             ) : null}
