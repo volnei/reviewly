@@ -140,7 +140,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const originMeta = PR_ORIGINS[origin];
   const qc = useQueryClient();
   const auth = useAuth();
-  const pr = usePullRequest(ref, !branch && !auth.loading);
+  const pr = usePullRequest(ref, !branch && !auth.loading && auth.signedIn);
   const inbox = usePullRequestInbox();
   const prefs = usePrefs();
 

@@ -78,6 +78,15 @@ export function prefetchPull(qc: QueryClient, ref: PrRef) {
   ]);
 }
 
+// Only the active review mounts these queries. Follow the conversation without reloading the diff.
+const COMMENT_REFRESH_MS = 30_000;
+const conversationRefresh = {
+  staleTime: COMMENT_REFRESH_MS,
+  refetchInterval: ({ state }: { state: { status: string } }) =>
+    state.status === "error" ? 120_000 : COMMENT_REFRESH_MS,
+  refetchOnWindowFocus: true,
+};
+
 /** Everything the PR page reads, as parallel queries. The page draws what has arrived. */
 export function usePullRequest(ref: PrRef, enabled = true) {
   const key = (name: string) => ["pull", ref.owner, ref.repo, ref.number, name] as const;
@@ -92,20 +101,20 @@ export function usePullRequest(ref: PrRef, enabled = true) {
       {
         queryKey: key("review-comments"),
         queryFn: gh((g) => g.reviewComments(ref)),
-        staleTime: 30_000,
+        ...conversationRefresh,
         enabled,
       },
       {
         queryKey: key("review-threads"),
         queryFn: gh((g) => g.reviewThreads(ref)),
-        staleTime: 30_000,
+        ...conversationRefresh,
         enabled,
       },
-      { queryKey: key("reviews"), queryFn: gh((g) => g.reviews(ref)), staleTime: 30_000, enabled },
+      { queryKey: key("reviews"), queryFn: gh((g) => g.reviews(ref)), ...conversationRefresh, enabled },
       {
         queryKey: key("issue-comments"),
         queryFn: gh((g) => g.issueComments(ref)),
-        staleTime: 30_000,
+        ...conversationRefresh,
         enabled,
       },
       { queryKey: key("commits"), queryFn: gh((g) => g.commits(ref)), staleTime: 120_000, enabled },
