@@ -110,6 +110,9 @@ jobs:
             exit 1
           fi
           expected="${TAG#v}"
+          # Desktop package formats require a numeric app version. The GitHub
+          # tag keeps the prerelease channel (for example, v1.2.0-beta.1).
+          expected="${expected%%-*}"
           package_version=$(bun -e 'console.log(require("./package.json").version)')
           tauri_version=$(bun -e 'console.log(require("./src-tauri/tauri.conf.json").version)')
           cargo_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -1)
