@@ -17,6 +17,32 @@ export interface WhatsNewEntry {
  */
 export const WHATS_NEW: WhatsNewEntry[] = [
   {
+    version: "1.2.0-beta.1",
+    date: "2026-11-30",
+    items: [
+      {
+        title: "Review branches before a pull request exists",
+        detail:
+          "Open local branch comparisons in the complete review workspace, keep inline drafts and Viewed progress, then carry the review into the matching pull request.",
+      },
+      {
+        title: "Keep several reviews open",
+        detail:
+          "Pull requests and branch comparisons now live in persistent tabs, with session restore, reading position, refresh notifications, and searchable branches.",
+      },
+      {
+        title: "A faster, more focused review surface",
+        detail:
+          "Collapse large or reviewed files, use folders-first ordering, track reviewed progress, switch review themes, highlight Solidity, and scan deleted files through compact summaries.",
+      },
+      {
+        title: "Security and privacy controls are explicit",
+        detail:
+          "GitHub sign-in uses least privilege, AI read-ahead is opt-in, provider keys use the OS credential store, and conflict resolutions require review before a separate push confirmation.",
+      },
+    ],
+  },
+  {
     version: "1.1.8",
     date: "2026-11-16",
     items: [
@@ -387,13 +413,34 @@ export const WHATS_NEW: WhatsNewEntry[] = [
   },
 ];
 
-/** Compare dotted versions: >0 if a>b, <0 if a<b, 0 if equal. */
+/** Compare semantic versions: >0 if a>b, <0 if a<b, 0 if equal. */
 export function cmpVersion(a: string, b: string): number {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+  const split = (version: string) => {
+    const separator = version.indexOf("-");
+    const core = separator === -1 ? version : version.slice(0, separator);
+    const prerelease = separator === -1 ? undefined : version.slice(separator + 1).split(".");
+    return { core: core.split(".").map(Number), prerelease };
+  };
+  const pa = split(a);
+  const pb = split(b);
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
+    const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
     if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  if (!pa.prerelease || !pb.prerelease) {
+    if (!pa.prerelease && !pb.prerelease) return 0;
+    return pa.prerelease ? -1 : 1;
+  }
+  for (let i = 0; i < Math.max(pa.prerelease.length, pb.prerelease.length); i++) {
+    const left = pa.prerelease[i];
+    const right = pb.prerelease[i];
+    if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
+    if (left === right) continue;
+    const leftNumeric = /^\d+$/.test(left);
+    const rightNumeric = /^\d+$/.test(right);
+    if (leftNumeric && rightNumeric) return Number(left) > Number(right) ? 1 : -1;
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    return left > right ? 1 : -1;
   }
   return 0;
 }

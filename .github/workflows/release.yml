@@ -96,7 +96,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected a vMAJOR.MINOR.PATCH tag"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] || { echo "::error::Expected a vMAJOR.MINOR.PATCH or prerelease tag"; exit 1; }
           refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
             ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
           target=$(awk 'END { print $1 }' <<< "$refs")
@@ -183,7 +183,7 @@ jobs:
           releaseDraft: true
           releaseCommitish: ${{ github.sha }}
           includeUpdaterJson: false
-          prerelease: false
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           args: ${{ matrix.args }}
 
       - name: List checksums of local bundle files
