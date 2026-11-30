@@ -1379,7 +1379,7 @@ const FileSection = memo(function FileSection({
           ) : full.data == null ? (
             <p role="status" className="text-[13px] text-ink-2">Loading Markdown…</p>
           ) : full.data.trim() ? (
-            <Markdown className="mx-auto max-w-[920px]" resolveUrl={ctx.prRef.owner === "local" ? undefined : (url, key) => {
+            <Markdown renderMermaid className="mx-auto max-w-[920px]" resolveUrl={ctx.prRef.owner === "local" ? undefined : (url, key) => {
               if (!url || /^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
               try {
                 return new URL(url, key === "src" ? rawUrl : permalink).href;
