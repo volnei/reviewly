@@ -355,6 +355,7 @@ export type ConflictResolution = typeof ConflictResolution.Type;
 
 export const PullFile = S.Struct({
   sha: S.NullOr(S.String),
+  comparison_identity: S.optionalKey(S.String),
   filename: S.String,
   status: S.String,
   additions: S.Number,

@@ -149,6 +149,8 @@ pub struct AutoMerge {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PullFile {
     pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_identity: Option<String>,
     pub filename: String,
     pub status: String,
     pub additions: u64,

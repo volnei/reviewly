@@ -4,7 +4,7 @@ import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, map
 import { decodePrefs } from "@/effect/services/Prefs";
 import type { PullFile } from "@/effect/schema";
 import type { Draft } from "@/features/pr/thread";
-import { getReview, pullReviewKey, reviewStore, transferBranchReview, updateReview } from "@/features/pr/review-state";
+import { getReview, pullReviewKey, reconcileViewedFiles, reviewStore, transferBranchReview, updateReview } from "@/features/pr/review-state";
 
 const old = { head: "first-head", base: "first-base" };
 const current = { head: "next-head", base: "next-base" };
@@ -198,4 +198,44 @@ test("prefills PR branches from the matching remote and leaves unavailable fork 
   expect(suggestedBranchRef(data, "github.com", "org:main")).toBe("refs/heads/main");
   expect(suggestedBranchRef(data, "github.com", "topic")).toBe("refs/heads/topic");
   expect(suggestedBranchRef(data, "github.com", "someone-else:topic")).toBe("");
+});
+
+test("clears Viewed for a changed diff, including updated binary files, while keeping unchanged files", () => {
+  const original = [
+    patch("@@ -1 +1 @@\n-old\n+before", "changed.ts"),
+    patch("@@ -1 +1 @@\n-old\n+keep", "unchanged.ts"),
+    { ...patch("", "asset.bin"), patch: null, comparison_identity: "old-blob new-blob" },
+    patch("@@ -1 +1 @@\n-old\n+gone", "gone.ts"),
+  ];
+  const saved = reconcileViewedFiles({
+    ...getReview("test-viewed-files"),
+    headSha: "first",
+    viewed: original.map(({ filename }) => filename),
+    fileFolds: { "changed.ts": { viewed: true, open: false }, "unchanged.ts": { viewed: true, open: false } },
+  }, "first", original, "base");
+  const updated = reconcileViewedFiles(saved, "next", [
+    { ...original[0], patch: "@@ -1 +1 @@\n-old\n+latest" },
+    original[1],
+    { ...original[2], comparison_identity: "old-blob other-blob" },
+  ], "base");
+  expect(updated.viewed).toEqual(["unchanged.ts"]);
+  expect(updated.fileFolds).toEqual({ "unchanged.ts": { viewed: true, open: false } });
+  expect(updated.previousHead).toBe("first");
+});
+
+test("detects a base-only diff change and does not guess at opaque GitHub binary diffs", () => {
+  const original = [
+    { ...patch("@@ -1 +1 @@\n-before\n+same", "changed.ts"), sha: "same-blob" },
+    { ...patch("", "asset.bin"), patch: null, sha: "same-asset-blob" },
+  ];
+  const saved = reconcileViewedFiles({
+    ...getReview("test-viewed-base"),
+    headSha: "head",
+    viewed: ["changed.ts", "asset.bin"],
+  }, "head", original, "base-one");
+  const updated = reconcileViewedFiles(saved, "head", [
+    { ...original[0], patch: "@@ -1 +1 @@\n-latest\n+same" },
+    original[1],
+  ], "base-two");
+  expect(updated.viewed).toEqual([]);
 });

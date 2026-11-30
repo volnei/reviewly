@@ -1927,6 +1927,7 @@ pub async fn git_branch_review(
         &[
             "diff",
             "--raw",
+            "--no-abbrev",
             "--numstat",
             "--patch",
             "--no-color",
@@ -1967,9 +1968,9 @@ fn parse_branch_review_diff(output: &str) -> AppResult<Vec<crate::clients::githu
     let mut fields = metadata.split('\0').peekable();
     let mut files = Vec::new();
     while fields.peek().is_some_and(|field| field.starts_with(':')) {
-        let status = fields
+        let (identity, status) = fields
             .next()
-            .and_then(|s| s.split_whitespace().last())
+            .and_then(|entry| entry.rsplit_once(' '))
             .ok_or_else(bad_diff)?;
         let first_name = fields.next().ok_or_else(bad_diff)?.to_owned();
         let (filename, previous_filename) = if status.starts_with(['R', 'C']) {
@@ -1992,6 +1993,7 @@ fn parse_branch_review_diff(output: &str) -> AppResult<Vec<crate::clients::githu
             previous_filename,
             status: status.into(),
             sha: None,
+            comparison_identity: Some(identity.to_owned()),
             additions: 0,
             deletions: 0,
             changes: 0,
@@ -2103,6 +2105,11 @@ mod branch_review_tests {
         assert_eq!(comparison.files.len(), 2);
         assert_eq!(comparison.files[0].filename, "binary");
         assert_eq!(comparison.files[0].patch, None);
+        let identity = comparison.files[0].comparison_identity.as_deref().unwrap();
+        let parts: Vec<_> = identity.split_whitespace().collect();
+        assert_eq!(parts.len(), 4);
+        assert!(is_commit_id(parts[2]) && is_commit_id(parts[3]));
+        assert_ne!(parts[2], parts[3]);
         let moved = &comparison.files[1];
         assert_eq!(moved.status, "renamed");
         assert_eq!(moved.previous_filename.as_deref(), Some("old name.txt"));

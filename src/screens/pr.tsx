@@ -15,7 +15,7 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useRegisterCommands } from "@/app/commands";
 import { useKeyScope } from "@/app/keys";
@@ -63,6 +63,7 @@ import {
 import {
   getReview,
   pullReviewKey,
+  reconcileViewedFiles,
   reviewStore,
   updateReview,
   useLastEvent,
@@ -260,25 +261,24 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const composeReview = !!branch || reviewable;
   const canEdit = reviewable && auth.viewer?.login === pull?.user.login;
 
-  // The head you read last time: a push resets the read marks, and the read
-  // opens with what changed. Shown for one visit, then forgotten.
+  // Wait for the comparison data before reconciling what the reviewer has read.
   const handledHead = useRef<string | null>(null);
-  useEffect(() => {
-    const sha = branch && pull ? `${pull.base.sha}:${pull.head.sha}` : pull?.head.sha;
-    if (!sha || handledHead.current === sha) return;
-    handledHead.current = sha;
-    const r = getReview(prKey);
-    if (r.headSha === sha) {
-      if (r.previousHead) updateReview(prKey, (x) => ({ ...x, previousHead: null }));
-      return;
-    }
-    updateReview(prKey, (x) => ({
-      ...x,
-      headSha: sha,
-      previousHead: x.headSha,
-      viewed: [],
-    }));
-  }, [branch?.key, pull?.base.sha, pull?.head.sha, prKey]);
+  const viewedRevision = branch && pull ? `${pull.base.sha}:${pull.head.sha}` : pull?.head.sha;
+  const viewedBase = pull?.base.sha;
+  const fileSnapshot = branch ? (pull ? branch.files : undefined) : pr.files.data;
+  const filesReady = !!branch || (!pr.files.isFetching && !pr.pull.isFetching &&
+    !pr.files.isError && !pr.pull.isError);
+  useLayoutEffect(() => {
+    if (!viewedRevision || !fileSnapshot || !filesReady) return;
+    const openingRevision = handledHead.current !== viewedRevision;
+    handledHead.current = viewedRevision;
+    updateReview(prKey, (current) => {
+      const next = reconcileViewedFiles(current, viewedRevision, fileSnapshot, viewedBase);
+      return openingRevision && current.headSha === viewedRevision && next.previousHead
+        ? { ...next, previousHead: null }
+        : next;
+    });
+  }, [fileSnapshot, filesReady, prKey, review.viewed, viewedBase, viewedRevision]);
   useEffect(
     () => () => updateReview(prKey, (x) => ({ ...x, seenAt: new Date().toISOString() })),
     [prKey],
