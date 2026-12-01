@@ -9,12 +9,14 @@ import {
   GitPullRequest,
   GitPullRequestDraft,
   Layers,
+  Link2,
   MessageSquare,
   MessageSquareX,
   Moon,
   MoreHorizontal,
 } from "lucide-react";
 
+import { toast } from "@/app/toast";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
@@ -129,6 +131,7 @@ export function Row({
   const snoozedUntil = usePrefs((p) => p.snoozed[item.id]);
   const isSnoozed = !!snoozedUntil && Date.parse(snoozedUntil) > Date.now();
   if (item.kind === "pr") {
+    const url = item.url;
     const reviewMinutes = estimateReviewMinutes(item);
     const openThreads = item.unresolved ?? 0;
     const primaryStatus = item.conflicting
@@ -279,10 +282,23 @@ export function Row({
             {isSnoozed && onUnsnooze ? (
               <MenuItem onClick={onUnsnooze}>Move back to Inbox</MenuItem>
             ) : null}
-            {item.url ? (
+            {url ? (
               <>
                 <MenuSeparator />
-                <MenuItem onClick={() => item.url && safeOpenUrl(item.url)}>
+                <MenuItem
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(url);
+                      toast.say("PR URL copied");
+                    } catch (error) {
+                      toast.fail("Couldn’t copy the PR URL", error);
+                    }
+                  }}
+                >
+                  <Link2 className="size-3.5" aria-hidden="true" />
+                  Copy PR URL
+                </MenuItem>
+                <MenuItem onClick={() => safeOpenUrl(url)}>
                   <ExternalLink className="size-3.5" />
                   Open on GitHub
                 </MenuItem>
