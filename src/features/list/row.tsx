@@ -15,6 +15,7 @@ import {
   Moon,
   MoreHorizontal,
 } from "lucide-react";
+import { useState } from "react";
 
 import { toast } from "@/app/toast";
 import { IconButton } from "@/components/icon-button";
@@ -25,6 +26,7 @@ import { useAuth } from "@/effect/services/Auth";
 import { usePrefs } from "@/effect/services/Prefs";
 import type { Ranked } from "@/effect/services/Triage";
 import { pullReviewKey, useReview } from "@/features/pr/review-state";
+import { copyPlainText } from "@/lib/clipboard";
 import { safeOpenUrl } from "@/lib/ui";
 import { cn } from "@/lib/utils";
 
@@ -126,12 +128,17 @@ export function Row({
   onUnsnooze?: () => void;
 }) {
   const auth = useAuth();
+  const [actionsOpen, setActionsOpen] = useState(false);
   const review = useReview(item.number ? pullReviewKey(auth.loading ? "" : auth.host, item.repo, item.number) : "");
   const pending = review.drafts.length;
   const snoozedUntil = usePrefs((p) => p.snoozed[item.id]);
   const isSnoozed = !!snoozedUntil && Date.parse(snoozedUntil) > Date.now();
   if (item.kind === "pr") {
     const url = item.url;
+    const selectAction = (action: () => void) => {
+      setActionsOpen(false);
+      action();
+    };
     const reviewMinutes = estimateReviewMinutes(item);
     const openThreads = item.unresolved ?? 0;
     const primaryStatus = item.conflicting
@@ -248,7 +255,7 @@ export function Row({
           ) : null}
           {!PrimaryStatusIcon && !openThreads ? <Ci ci={item.ci} /> : null}
         </span>
-        <Menu>
+        <Menu open={actionsOpen} onOpenChange={setActionsOpen}>
           <MenuTrigger
             aria-label={`Actions for pull request ${item.number}`}
             onClick={(e) => e.stopPropagation()}
@@ -264,41 +271,38 @@ export function Row({
             onKeyDown={(e) => e.stopPropagation()}
           >
             {onDone ? (
-              <MenuItem onClick={onDone}>
+              <MenuItem onClick={() => selectAction(onDone)}>
                 <Check className="size-3.5" />
                 Mark done
               </MenuItem>
             ) : null}
             {onSnoozeFor ? (
               (["later", "tomorrow", "week"] as const).map((when) => (
-                <MenuItem key={when} onClick={() => onSnoozeFor(when)}>
+                <MenuItem key={when} onClick={() => selectAction(() => onSnoozeFor(when))}>
                   <Moon className="size-3.5" />
                   {SNOOZE_LABEL[when]}
                 </MenuItem>
               ))
             ) : onSnooze ? (
-              <MenuItem onClick={onSnooze}>Snooze until tomorrow</MenuItem>
+              <MenuItem onClick={() => selectAction(onSnooze)}>Snooze until tomorrow</MenuItem>
             ) : null}
             {isSnoozed && onUnsnooze ? (
-              <MenuItem onClick={onUnsnooze}>Move back to Inbox</MenuItem>
+              <MenuItem onClick={() => selectAction(onUnsnooze)}>Move back to Inbox</MenuItem>
             ) : null}
             {url ? (
               <>
                 <MenuSeparator />
                 <MenuItem
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(url);
-                      toast.say("PR URL copied");
-                    } catch (error) {
-                      toast.fail("Couldn’t copy the PR URL", error);
-                    }
-                  }}
+                  onClick={() => selectAction(() => {
+                    void copyPlainText(url)
+                      .then(() => toast.say("PR URL copied"))
+                      .catch((error) => toast.fail("Couldn’t copy the PR URL", error));
+                  })}
                 >
                   <Link2 className="size-3.5" aria-hidden="true" />
                   Copy PR URL
                 </MenuItem>
-                <MenuItem onClick={() => safeOpenUrl(url)}>
+                <MenuItem onClick={() => selectAction(() => safeOpenUrl(url))}>
                   <ExternalLink className="size-3.5" />
                   Open on GitHub
                 </MenuItem>

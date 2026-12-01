@@ -285,12 +285,14 @@ export function MoreMenu({
           ) : null}
           <MenuCheckboxItem
             checked={hideWs}
+            closeOnClick
             onCheckedChange={(v) => prefsStore.update((p) => ({ ...p, hideWhitespace: v }))}
           >
             Hide whitespace changes
           </MenuCheckboxItem>
           <MenuCheckboxItem
             checked={wrap}
+            closeOnClick
             onCheckedChange={(v) => prefsStore.update((p) => ({ ...p, wrapLines: v }))}
           >
             Wrap long lines

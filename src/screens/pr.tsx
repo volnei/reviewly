@@ -1384,32 +1384,6 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           </IconButton>
         </>
       ) : null}
-      {!branch && pull ? (
-        <MoreMenu
-          prRef={ref}
-          pull={pull}
-          clone={clone}
-          stack={stack.stack}
-          primaryMerge={approvedPr === prKey || myReview?.state === "APPROVED"}
-          onRefresh={pr.refresh}
-          onMerged={() => {
-            // GitHub can briefly return the pre-merge representation. Keep this page on the
-            // PR and move its controls to the final state immediately instead of advancing.
-            qc.setQueryData(pullKey(ref, "detail"), (current: typeof pull) =>
-              current
-                ? {
-                    ...current,
-                    merged: true,
-                    state: "closed",
-                    auto_merge: null,
-                  }
-                : current,
-            );
-            prefsStore.update((p) => (p.done.includes(id) ? p : { ...p, done: [...p.done, id] }));
-            void qc.invalidateQueries({ queryKey: ["inbox"] });
-          }}
-        />
-      ) : null}
     </>,
     "page",
     [
@@ -1497,13 +1471,43 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     <>
       {branch?.comparisonForm}
       <header className="pr-review-header border-b border-hair px-8 pt-5 pb-3">
-        {pull ? (
-          <EditableTitle title={pull.title} canEdit={canEdit} onSave={saveTitle} />
-        ) : (
-          <h1 className="selectable text-[20px] font-semibold tracking-[-0.02em] text-ink">
-            {title}
-          </h1>
-        )}
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            {pull ? (
+              <EditableTitle title={pull.title} canEdit={canEdit} onSave={saveTitle} />
+            ) : (
+              <h1 className="selectable text-[20px] font-semibold tracking-[-0.02em] text-ink">
+                {title}
+              </h1>
+            )}
+          </div>
+          {!branch && pull ? (
+            <MoreMenu
+              prRef={ref}
+              pull={pull}
+              clone={clone}
+              stack={stack.stack}
+              primaryMerge={approvedPr === prKey || myReview?.state === "APPROVED"}
+              onRefresh={pr.refresh}
+              onMerged={() => {
+                // GitHub can briefly return the pre-merge representation. Keep this page on the
+                // PR and move its controls to the final state immediately instead of advancing.
+                qc.setQueryData(pullKey(ref, "detail"), (current: typeof pull) =>
+                  current
+                    ? {
+                        ...current,
+                        merged: true,
+                        state: "closed",
+                        auto_merge: null,
+                      }
+                    : current,
+                );
+                prefsStore.update((p) => (p.done.includes(id) ? p : { ...p, done: [...p.done, id] }));
+                void qc.invalidateQueries({ queryKey: ["inbox"] });
+              }}
+            />
+          ) : null}
+        </div>
         <div className="pr-summary-line">
           <span className="pr-state">
             {branch ? "Local branch" : pull?.merged
