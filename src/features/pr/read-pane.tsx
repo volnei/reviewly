@@ -23,6 +23,7 @@ import { githubWebUrl } from "@/effect/services/Auth";
 import { Git } from "@/effect/services/Git";
 import { GitHub, type PrRef } from "@/effect/services/GitHub";
 import { age } from "@/features/list/row";
+import { copyPlainText } from "@/lib/clipboard";
 import { linesText } from "@/lib/diff";
 import { classify, type HIDE_LABEL } from "@/lib/focus";
 import type { GuidedStep } from "@/lib/guided";
@@ -740,9 +741,12 @@ export function ReadPane({
               }}
             />
           ) : null}
-          <span className="mono min-w-0 flex-1 truncate text-[12.5px] text-ink" title={ribbonPath}>
-            {ribbonPath}
-          </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <span className="mono min-w-0 truncate text-[12.5px] text-ink" title={ribbonPath}>
+              {ribbonPath}
+            </span>
+            <CopyFilePathButton path={ribbonPath} />
+          </div>
           {canPreviewMarkdown(files[ribbonIndex]) ? (
             <MarkdownPreviewToggle
               active={isFileOpen(ribbonIndex) && markdownPreviews.has(ribbonPath)}
@@ -1206,11 +1210,6 @@ const FileSection = memo(function FileSection({
     `${repo}/blob/${deleted ? ctx.baseSha : ctx.headSha}/${encodedPath}`,
   );
   const rawUrl = githubWebUrl(`${repo}/raw/${ctx.headSha}/${encodedPath}`);
-  const copy = (text: string, said: string) =>
-    navigator.clipboard
-      .writeText(text)
-      .then(() => toast.say(said))
-      .catch(() => toast.fail("Couldn’t copy it"));
   const [wantFull, setWantFull] = useState(false);
   const [seed, setSeed] = useState<string | null>(null);
   const full = useEffectQuery(
@@ -1334,18 +1333,12 @@ const FileSection = memo(function FileSection({
           <span className="mono truncate text-[11px] text-ink-3">was {f.previous_filename}</span>
         ) : null}
         <span className="flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/file:opacity-100">
-          <IconButton
-            size={6}
-            label="Copy the path"
-            onClick={() => copy(f.filename, "Path copied")}
-          >
-            <Copy className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
+          <CopyFilePathButton path={f.filename} />
           {!ctx.localBranch ? <>
           <IconButton
             size={6}
             label="Copy a permalink at this commit"
-            onClick={() => copy(permalink, "Permalink copied")}
+            onClick={() => copyFileDetail(permalink, "Permalink copied")}
           >
             <Link2 className="size-3.5" strokeWidth={1.75} />
           </IconButton>
@@ -1461,6 +1454,25 @@ const FileSection = memo(function FileSection({
 
 function canPreviewMarkdown(file: S.PullFile): boolean {
   return file.status !== "removed" && detectLanguage(file.filename) === "markdown";
+}
+
+function copyFileDetail(text: string, message: string) {
+  void copyPlainText(text)
+    .then(() => toast.say(message))
+    .catch((error) => toast.fail("Couldn’t copy it", error));
+}
+
+function CopyFilePathButton({ path }: { path: string }) {
+  return (
+    <IconButton
+      size={6}
+      label="Copy the path"
+      className="shrink-0"
+      onClick={() => copyFileDetail(path, "Path copied")}
+    >
+      <Copy className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+    </IconButton>
+  );
 }
 
 function MarkdownPreviewToggle({ active, disabled, onToggle }: {
