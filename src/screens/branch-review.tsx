@@ -93,12 +93,13 @@ export function BranchReviewScreen() {
   const tracksOrigin = [selectedHead, selectedBase].some((ref) => ref.startsWith("refs/remotes/origin/"));
   const { refetch: fetchOrigin } = useEffectQuery(
     ["branch-review-origin", path, selectedHead, selectedBase],
-    Effect.flatMap(Git, (g) => g.branchReviewFetchOrigin(path, selectedHead, selectedBase)),
+    Effect.flatMap(Git, (g) => g.branchReviewFetchOrigin(path, selectedHead, selectedBase).pipe(Effect.as(true))),
     {
       enabled: comparing && !!compare.data && tracksOrigin,
       retry: false,
       refetchInterval: ({ state }) => state.status === "error" ? 60_000 : 15_000,
       staleTime: 15_000,
+      refetchOnWindowFocus: true,
     },
   );
   const updateAvailable = !!(compare.data && latest.data &&

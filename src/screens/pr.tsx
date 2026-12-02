@@ -142,6 +142,34 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const qc = useQueryClient();
   const auth = useAuth();
   const pr = usePullRequest(ref, !branch && !auth.loading && auth.signedIn);
+  const [refreshingPull, setRefreshingPull] = useState(false);
+  const refreshReview = useCallback(async () => {
+    if (branch) {
+      await branch.refresh();
+      return;
+    }
+    if (refreshingPull) return;
+    setRefreshingPull(true);
+    try {
+      const queryKey = ["pull", ref.owner, ref.repo, ref.number];
+      const isDiffQuery = (key: readonly unknown[]) => key[4] === "detail" || key[4] === "files";
+      await qc.cancelQueries({ queryKey, predicate: (query) => isDiffQuery(query.queryKey) });
+      const { pull, files, revision } = await currentPullDiff(ref, { requireOpen: false });
+      qc.setQueryData(pullKey(ref, "detail"), pull);
+      qc.setQueryData(pullKey(ref, "files"), files);
+      qc.setQueryData(pullKey(ref, "latest-revision"), revision);
+      await qc.invalidateQueries({
+        queryKey,
+        predicate: (query) => !isDiffQuery(query.queryKey),
+      });
+    } catch (error) {
+      toast.fail("Couldn’t refresh the pull request", error);
+    } finally {
+      setRefreshingPull(false);
+    }
+  }, [branch?.refresh, qc, ref, refreshingPull]);
+  const refreshingReview = branch?.refreshing ?? refreshingPull;
+  const updateAvailable = branch?.updateAvailable ?? pr.updateAvailable;
   const inbox = usePullRequestInbox();
   const prefs = usePrefs();
 
@@ -1266,6 +1294,11 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           key: "v",
           run: toggleCurrentViewed,
         },
+        ...(branch || pull ? [{
+          id: "refresh-review",
+          label: "Refresh review",
+          run: () => void refreshReview(),
+        }] : []),
         ...(branch ? [] : [{ id: "snooze", label: "Snooze until tomorrow", key: "s", run: snooze },
         {
           id: "copy",
@@ -1292,6 +1325,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         pull,
         openAiReview,
         layers.planWithModel,
+        refreshReview,
         composeReview,
       ],
     ),
@@ -1337,14 +1371,14 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </span>
       ) : null}
       <span className="flex-1" />
-      {branch ? (
+      {branch || pull ? (
         <IconButton
-          label={branch.refreshing ? "Refreshing branch comparison…" : "Refresh branch comparison"}
-          onClick={() => void branch.refresh()}
-          disabled={branch.refreshing}
+          label={refreshingReview ? "Refreshing review…" : "Refresh review"}
+          onClick={() => void refreshReview()}
+          disabled={refreshingReview}
         >
           <RefreshCw
-            className={branch.refreshing ? "size-4 animate-spin" : "size-4"}
+            className={refreshingReview ? "size-4 animate-spin" : "size-4"}
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -1405,8 +1439,8 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
       reviewedFiles,
       files.length,
       view,
-      branch?.refresh,
-      branch?.refreshing,
+      refreshReview,
+      refreshingReview,
     ],
   );
 
@@ -1422,7 +1456,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             variant="ghost"
             size="sm"
             type="button"
-            onClick={() => void (branch ? branch.refresh() : pr.refresh())}
+            onClick={() => void refreshReview()}
             className="mt-3 h-7 rounded-md border border-edge bg-raise px-3 text-[12.5px] text-ink"
           >
             Try again
@@ -1489,6 +1523,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
               stack={stack.stack}
               primaryMerge={approvedPr === prKey || myReview?.state === "APPROVED"}
               onRefresh={pr.refresh}
+              onRefreshReview={() => void refreshReview()}
               onMerged={() => {
                 // GitHub can briefly return the pre-merge representation. Keep this page on the
                 // PR and move its controls to the final state immediately instead of advancing.
@@ -1895,18 +1930,18 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </TabsTab>
         </> : null}
       </TabsList>
-      {branch?.updateAvailable ? (
+      {updateAvailable ? (
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-[12.5px] text-ink">
           <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
-          <p role="status" className="flex-1">This comparison has branch updates.</p>
+          <p role="status" className="flex-1">Updates are available for this review.</p>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={branch.refreshing}
-            onClick={() => void branch.refresh()}
+            disabled={refreshingReview}
+            onClick={() => void refreshReview()}
           >
-            {branch.refreshing ? "Refreshing…" : "Refresh review"}
+            {refreshingReview ? "Refreshing…" : "Refresh review"}
           </Button>
         </div>
       ) : null}

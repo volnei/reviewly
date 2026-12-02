@@ -86,6 +86,8 @@ const conversationRefresh = {
     state.status === "error" ? 120_000 : COMMENT_REFRESH_MS,
   refetchOnWindowFocus: true,
 };
+const reviewUpdateInterval = 15_000;
+const retainDiffOnFocus = { refetchOnWindowFocus: false, refetchOnReconnect: false };
 
 /** Everything the PR page reads, as parallel queries. The page draws what has arrived. */
 export function usePullRequest(ref: PrRef, enabled = true) {
@@ -96,8 +98,8 @@ export function usePullRequest(ref: PrRef, enabled = true) {
       run(Effect.flatMap(GitHub, f));
   const [pull, files, reviewComments, reviewThreads, reviews, issueComments, commits] = useQueries({
     queries: [
-      { queryKey: key("detail"), queryFn: gh((g) => g.pull(ref)), staleTime: 60_000, enabled },
-      { queryKey: key("files"), queryFn: gh((g) => g.files(ref)), staleTime: 60_000, enabled },
+      { queryKey: key("detail"), queryFn: gh((g) => g.pull(ref)), staleTime: 60_000, enabled, ...retainDiffOnFocus },
+      { queryKey: key("files"), queryFn: gh((g) => g.files(ref)), staleTime: 60_000, enabled, ...retainDiffOnFocus },
       {
         queryKey: key("review-comments"),
         queryFn: gh((g) => g.reviewComments(ref)),
@@ -121,6 +123,20 @@ export function usePullRequest(ref: PrRef, enabled = true) {
     ],
   });
   const sha = pull.data?.head.sha;
+  const latest = useQuery<{ head: string; base: string }>({
+    queryKey: key("latest-revision"),
+    queryFn: gh((g) => g.pull(ref).pipe(Effect.map((value) => ({
+      head: value.head.sha,
+      base: value.base.sha,
+    })))),
+    enabled: enabled && !!pull.data && !!files.data,
+    retry: false,
+    staleTime: reviewUpdateInterval,
+    refetchOnWindowFocus: true,
+    refetchInterval: ({ state }) => state.status === "error" ? 60_000 : reviewUpdateInterval,
+  });
+  const updateAvailable = !!(latest.data && pull.data &&
+    (latest.data.head !== pull.data.head.sha || latest.data.base !== pull.data.base.sha));
   const checks = useQuery<S.CheckRuns>({
     queryKey: key(`checks:${sha ?? ""}`),
     queryFn: gh((g) => g.checks(ref.owner, ref.repo, sha ?? "")),
@@ -152,6 +168,7 @@ export function usePullRequest(ref: PrRef, enabled = true) {
     threads,
     loading: pull.isLoading || files.isLoading,
     error: pull.error ?? files.error,
+    updateAvailable,
     refresh,
   };
 }

@@ -20,14 +20,15 @@ import { transferBranchReview, useReview } from "./review-state";
 type Candidate = { ref: PrRef; pull: BranchReviewPull };
 
 /** Fetch an internally consistent snapshot and fail before using files for a moving pull request. */
-export async function currentPullDiff(ref: PrRef) {
+export async function currentPullDiff(ref: PrRef, { requireOpen = true } = {}) {
   return run(Effect.gen(function* () {
     const github = yield* GitHub;
     const before = yield* github.pull(ref);
     const files = yield* github.files(ref);
     const after = yield* github.pull(ref);
-    if (!isReviewablePull(after) || before.head.sha !== after.head.sha || before.base.sha !== after.base.sha) {
-      throw new Error("The pull request changed while loading its diff. Open it again and retry.");
+    if ((requireOpen && !isReviewablePull(after)) ||
+        before.head.sha !== after.head.sha || before.base.sha !== after.base.sha) {
+      throw new Error("The pull request changed while loading its diff. Refresh the review and try again.");
     }
     return { pull: after, files, revision: { head: after.head.sha, base: after.base.sha } };
   }));

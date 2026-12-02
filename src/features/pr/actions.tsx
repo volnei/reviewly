@@ -63,6 +63,7 @@ export function MoreMenu({
   stack,
   primaryMerge = false,
   onRefresh,
+  onRefreshReview,
   onMerged,
 }: {
   prRef: PrRef;
@@ -74,6 +75,7 @@ export function MoreMenu({
   /** The local clone, when Settings → Local knows one. */
   clone: string | null;
   onRefresh: () => Promise<unknown>;
+  onRefreshReview: () => void;
   onMerged: () => void;
 }) {
   const qc = useQueryClient();
@@ -301,7 +303,7 @@ export function MoreMenu({
           <MenuItem onClick={() => copyPullLink(pull)}>
             Copy link
           </MenuItem>
-          <MenuItem onClick={() => void onRefresh()}>Refresh</MenuItem>
+          <MenuItem onClick={onRefreshReview}>Refresh review</MenuItem>
           <MenuSeparator />
           {open ? (
             <MenuItem
