@@ -400,6 +400,7 @@ pub fn run() {
             commands::git::git_branch_review,
             commands::git::git_branch_review_refs,
             commands::git::git_branch_review_revision,
+            commands::git::git_branch_review_fetch_origin,
             commands::git::git_branch_review_file,
             commands::conflict_resolution::gh_resolve_conflicts_ai,
             commands::conflict_resolution::gh_commit_conflict_resolution,

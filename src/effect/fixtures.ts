@@ -1697,6 +1697,7 @@ const commands: Record<string, Handler> = {
     headSha: head === `refs/heads/${pull.head.ref}` ? pull.head.sha : "a".repeat(40),
     baseSha: base === "refs/heads/main" ? pull.base.sha : "b".repeat(40),
   }),
+  git_branch_review_fetch_origin: () => ({}),
   git_branch_review: ({ head, base }) => ({
     headSha: String(head).startsWith("refs/") ? head === `refs/heads/${pull.head.ref}` ? pull.head.sha : "a".repeat(40) : String(head),
     baseSha: String(base).startsWith("refs/") ? base === "refs/heads/main" ? pull.base.sha : "b".repeat(40) : String(base),

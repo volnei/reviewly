@@ -88,13 +88,26 @@ export function BranchReviewScreen() {
   const latest = useEffectQuery(
     ["branch-review-revision", path, selectedHead, selectedBase],
     Effect.flatMap(Git, (g) => g.branchReviewRevision(path, selectedHead, selectedBase)),
-    { enabled: comparing && !!compare.data, retry: false, refetchInterval: 10_000, refetchOnWindowFocus: true },
+    { enabled: comparing && !!compare.data, retry: false, refetchInterval: 3_000, refetchOnWindowFocus: true },
+  );
+  const tracksOrigin = [selectedHead, selectedBase].some((ref) => ref.startsWith("refs/remotes/origin/"));
+  const { refetch: fetchOrigin } = useEffectQuery(
+    ["branch-review-origin", path, selectedHead, selectedBase],
+    Effect.flatMap(Git, (g) => g.branchReviewFetchOrigin(path, selectedHead, selectedBase)),
+    {
+      enabled: comparing && !!compare.data && tracksOrigin,
+      retry: false,
+      refetchInterval: ({ state }) => state.status === "error" ? 60_000 : 15_000,
+      staleTime: 15_000,
+    },
   );
   const updateAvailable = !!(compare.data && latest.data &&
     (compare.data.headSha !== latest.data.headSha || compare.data.baseSha !== latest.data.baseSha));
   const { mutateAsync, isPending, error: refreshError, variables } = useMutation({
-    mutationFn: ([, repoPath, headRef, baseRef]: ReturnType<typeof reviewQueryKey>) =>
-      run(Effect.flatMap(Git, (git) => git.branchReview(repoPath, headRef, baseRef))),
+    mutationFn: async ([, repoPath, headRef, baseRef]: ReturnType<typeof reviewQueryKey>) => {
+      if (tracksOrigin) await fetchOrigin({ cancelRefetch: false });
+      return run(Effect.flatMap(Git, (git) => git.branchReview(repoPath, headRef, baseRef)));
+    },
     onSuccess: (data, queryKey) => {
       queryClient.setQueryData<LocalBranchReview>(queryKey, data);
       const [, repoPath, headRef, baseRef] = queryKey;
