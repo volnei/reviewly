@@ -38,7 +38,7 @@ import { prId } from "@/effect/services/Inbox";
 import { prefsStore, tomorrowMorning, usePrefs } from "@/effect/services/Prefs";
 import { rememberSelection } from "@/features/list/list";
 import { age } from "@/features/list/row";
-import { copyPullLink, MoreMenu } from "@/features/pr/actions";
+import { BranchReviewMenu, copyPullLink, MoreMenu } from "@/features/pr/actions";
 import { prContext } from "@/features/pr/ai";
 import { anchorDraft, commentVersion, formatInlineDrafts, mapDraft } from "@/features/pr/branch-review";
 import { BranchReviewLink, currentPullDiff } from "@/features/pr/branch-review-link";
@@ -1515,7 +1515,9 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
               </h1>
             )}
           </div>
-          {!branch && pull ? (
+          {branch ? (
+            <BranchReviewMenu refreshing={refreshingReview} onRefresh={() => void refreshReview()} />
+          ) : pull ? (
             <MoreMenu
               prRef={ref}
               pull={pull}
