@@ -255,7 +255,10 @@ export const Label = S.Struct({
 });
 export type Label = typeof Label.Type;
 
-const BranchRef = S.Struct({ ref: S.String, sha: S.String, label: S.NullOr(S.String) });
+const BranchRef = S.Struct({
+  ref: S.String, sha: S.String, label: S.NullOr(S.String),
+  repo: nullable(S.Struct({ full_name: S.String })),
+});
 type BranchRef = typeof BranchRef.Type;
 
 /** A PR as the search endpoints return it, and as the local cache stores it. */

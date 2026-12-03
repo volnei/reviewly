@@ -161,6 +161,32 @@ export function suggestedBranchRef(data: LocalBranchReviewRefs, host: string, la
     ? local : "";
 }
 
+/** Open PR heads on the fetch remote can be selected before their first fetch. */
+export function unfetchedOriginPulls(
+  refs: ReadonlyArray<string>,
+  remotes: LocalBranchReviewRefs["remotes"],
+  host: string,
+  pulls: ReadonlyArray<Pick<PullSummary, "head" | "state" | "title">>,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const origin = remotes.find(({ name }) => name === "origin");
+  const slug = origin && githubRemoteSlug(origin.url, host)?.toLowerCase();
+  const titles = new Map<string, Set<string>>();
+  if (!slug) return new Map();
+
+  const fetched = new Set(refs);
+  for (const { head, state, title } of pulls) {
+    if (state !== "open" || !head?.ref || head.ref === "HEAD" ||
+        head.repo?.full_name.toLowerCase() !== slug) continue;
+
+    const ref = `refs/remotes/origin/${head.ref}`;
+    if (fetched.has(ref)) continue;
+    const matches = titles.get(ref) ?? new Set<string>();
+    matches.add(title);
+    titles.set(ref, matches);
+  }
+  return new Map([...titles].sort(([a], [b]) => a.localeCompare(b)).map(([ref, matches]) => [ref, [...matches]]));
+}
+
 /** A tracked ref only inherits PR titles from its own GitHub remote. */
 export function branchPullTitles(
   refs: ReadonlyArray<string>,

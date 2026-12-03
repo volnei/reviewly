@@ -12,7 +12,7 @@ import { Git } from "@/effect/services/Git";
 import { GitHub, splitRepo, type PrRef } from "@/effect/services/GitHub";
 import { prefsStore } from "@/effect/services/Prefs";
 import { SearchableBranchPicker } from "@/features/local/searchable-branch-picker";
-import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug, savedBranchRevision, suggestedBranchRef } from "@/features/pr/branch-review";
+import { branchName, branchPullTitles, branchReviewKey, githubRemoteSlug, savedBranchRevision, suggestedBranchRef, unfetchedOriginPulls } from "@/features/pr/branch-review";
 import { getReview } from "@/features/pr/review-state";
 import { fromLocalId } from "@/lib/local-id";
 
@@ -49,11 +49,19 @@ export function BranchReviewScreen() {
     }, { concurrency: 3 }).pipe(Effect.map((pulls) => pulls.flat())),
     { enabled: auth.signedIn && remoteRepos.length > 0, staleTime: 300_000 },
   );
-  const pullTitles = useMemo(() => branchPullTitles(
-    refs.data?.refs ?? [], refs.data?.remotes ?? [], auth.host, branchPulls.data ?? [],
-  ), [auth.host, branchPulls.data, refs.data]);
+  const { headOptions, pullTitles, unfetchedRefs } = useMemo(() => {
+    const localRefs = refs.data?.refs ?? [];
+    const remotes = refs.data?.remotes ?? [];
+    const pulls = branchPulls.data ?? [];
+    const unfetched = unfetchedOriginPulls(localRefs, remotes, auth.host, pulls);
+    return {
+      headOptions: [...localRefs, ...unfetched.keys()],
+      pullTitles: new Map([...branchPullTitles(localRefs, remotes, auth.host, pulls), ...unfetched]),
+      unfetchedRefs: new Set(unfetched.keys()),
+    };
+  }, [auth.host, branchPulls.data, refs.data]);
   const valid = (ref: string) => refs.data?.refs.includes(ref) ?? false;
-  const [head, setHead] = useState("");
+  const [chosenHead, setHead] = useState("");
   const [base, setBase] = useState("");
   useEffect(() => {
     if (!refs.data) return;
@@ -67,8 +75,12 @@ export function BranchReviewScreen() {
       ? data.defaultBase : data.refs.find((ref) => ref !== data.current) ?? "";
     setBase(initialRef(search.base, search.suggestedBase, defaultBase));
   }, [auth.host, refs.data, search.head, search.base, search.suggestedHead, search.suggestedBase]);
+  const suggestedHead = refs.data && search.suggestedHead
+    ? suggestedBranchRef({ ...refs.data, refs: headOptions }, auth.host, search.suggestedHead)
+    : "";
+  const head = chosenHead || suggestedHead;
   const missingSuggestion = refs.data && (
-    (search.suggestedHead && !suggestedBranchRef(refs.data, auth.host, search.suggestedHead)) ||
+    (search.suggestedHead && !suggestedHead) ||
     (search.suggestedBase && !suggestedBranchRef(refs.data, auth.host, search.suggestedBase))
   );
   const selectedHead = search.head ?? "";
@@ -139,6 +151,19 @@ export function BranchReviewScreen() {
     return (slug && splitRepo(slug)) || { owner: "local", repo: path.split(/[\\/]/).at(-1) || "repository" };
   }, [auth.host, path, refs.data?.remotes, selectedBase]);
   const ref = useMemo<PrRef>(() => ({ ...repo, number: 0 }), [repo]);
+  const { mutate: fetchBranch, isPending: fetchingBranch } = useMutation({
+    mutationFn: async ({ head, base }: { head: string; base: string }) => {
+      await run(Effect.flatMap(Git, (git) => git.branchReviewFetchOrigin(path, head, "")));
+      const { data } = await refs.refetch({ cancelRefetch: false, throwOnError: true });
+      if (!data?.refs.includes(head) || !data.refs.includes(base)) {
+        throw new Error("The selected branches are no longer available.");
+      }
+    },
+    onError: (error) => toast.fail("Couldn’t fetch the branch from origin", error),
+  });
+  const canCompare = (valid(head) || unfetchedRefs.has(head)) && valid(base) && head !== base;
+  const reviewBranch = (head: string, base: string) =>
+    navigate({ to: "/local/$id/review", params: { id }, search: { head, base } });
   const pull = useMemo<PullDetail | undefined>(() => {
     const data = compare.data;
     if (!data) return undefined;
@@ -161,16 +186,18 @@ export function BranchReviewScreen() {
       className="flex flex-wrap items-end gap-3 border-b border-hair px-8 py-3"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!valid(head) || !valid(base) || head === base) return;
-        if (head === selectedHead && base === selectedBase) void refresh();
-        else void navigate({ to: "/local/$id/review", params: { id }, search: { head, base } });
+        if (!canCompare || fetchingBranch || compare.isFetching || refreshing) return;
+        if (unfetchedRefs.has(head)) {
+          fetchBranch({ head, base }, { onSuccess: (_, selection) => void reviewBranch(selection.head, selection.base) });
+        } else if (head === selectedHead && base === selectedBase) void refresh();
+        else void reviewBranch(head, base);
       }}
     >
       {!comparing ? <Button type="button" variant="ghost" onClick={back}>Back to repository</Button> : null}
       <div className="grid gap-1 text-[12px] text-ink-2">
         <span>Branch</span>
         <SearchableBranchPicker
-          branches={refs.data?.refs ?? []}
+          branches={headOptions}
           value={head}
           onChange={setHead}
           label="Branch to review"
@@ -178,6 +205,8 @@ export function BranchReviewScreen() {
           searchLabel="Search branches or PR titles"
           displayBranch={(ref) => ref.replace(/^refs\/(heads|remotes)\//, "")}
           branchDetails={pullTitles}
+          unfetchedRefs={unfetchedRefs}
+          disabled={fetchingBranch}
           buttonText={head ? undefined : "Choose a branch"}
           className="min-w-36 max-w-72 border-edge bg-sink"
         />
@@ -191,13 +220,15 @@ export function BranchReviewScreen() {
           label="Base branch"
           heading="Choose a base branch"
           searchLabel="Search base branches"
+          disabled={fetchingBranch}
           displayBranch={(ref) => ref.replace(/^refs\/(heads|remotes)\//, "")}
           buttonText={base ? undefined : "Choose a base"}
           className="min-w-36 max-w-72 border-edge bg-sink"
         />
       </div>
-      <Button type="submit" size="sm" disabled={!valid(head) || !valid(base) || head === base || compare.isFetching || refreshing}>
-        {compare.isFetching || refreshing ? "Comparing…" : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
+      <Button type="submit" size="sm" disabled={!canCompare || fetchingBranch || compare.isFetching || refreshing}>
+        {fetchingBranch ? "Fetching branch…" : compare.isFetching || refreshing ? "Comparing…"
+          : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
       </Button>
     </form>
   );

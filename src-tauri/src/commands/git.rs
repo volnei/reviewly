@@ -2238,7 +2238,19 @@ mod branch_review_tests {
         )
         .await?;
         let after = git(path, &["rev-parse", "HEAD"]).await?;
-        git(path, &["push", "origin", "HEAD:main", "HEAD:unrelated"]).await?;
+        git(
+            path,
+            &[
+                "push",
+                "origin",
+                "HEAD:main",
+                "HEAD:unrelated",
+                "HEAD:research/topic",
+            ],
+        )
+        .await?;
+        let unfetched = "refs/remotes/origin/research/topic";
+        git(path, &["update-ref", "-d", unfetched]).await?;
         for name in ["main", "unrelated"] {
             git(
                 path,
@@ -2253,6 +2265,17 @@ mod branch_review_tests {
         git(path, &["update-ref", "refs/heads/main", &before]).await?;
         std::fs::write(dir.join(".git/FETCH_HEAD"), "existing fetch log\n").unwrap();
         std::fs::write(dir.join("work-in-progress"), "keep this file\n").unwrap();
+
+        let refs_before = git_branch_review_refs(path.into()).await?;
+        assert!(!refs_before.refs.iter().any(|r| r == unfetched));
+        git_branch_review_fetch_origin(path.into(), unfetched.into(), String::new()).await?;
+        let refs_after = git_branch_review_refs(path.into()).await?;
+        assert!(refs_after.refs.iter().any(|r| r == unfetched));
+        assert_eq!(git(path, &["rev-parse", unfetched]).await?, after);
+        assert_eq!(
+            git(path, &["rev-parse", "refs/remotes/origin/main"]).await?,
+            before
+        );
 
         git_branch_review_fetch_origin(
             path.into(),

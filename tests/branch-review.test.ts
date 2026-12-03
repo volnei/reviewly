@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates, savedBranchRevision, suggestedBranchRef } from "@/features/pr/branch-review";
+import { anchorDraft, branchPullTitles, branchReviewKey, formatInlineDrafts, mapDraft, repositoryCandidates, savedBranchRevision, suggestedBranchRef, unfetchedOriginPulls } from "@/features/pr/branch-review";
 import { decodePrefs } from "@/effect/services/Prefs";
 import type { PullFile } from "@/effect/schema";
 import type { Draft } from "@/features/pr/thread";
@@ -169,6 +169,32 @@ test("matches PR titles to branch names in the correct remote, including closed 
   expect(titles.get(refs[1])).toEqual(["Restore after interruption"]);
   expect(titles.get(refs[2])).toEqual(["Add receipts to the log"]);
   expect(titles.has(refs[3])).toBe(false);
+});
+
+test("discovers an unfetched draft branch by its PR title only when its head is on origin", () => {
+  const remotes = [
+    { name: "origin", url: "git@github.com:org/project.git", pushUrl: "git@github.com:org/push-fork.git" },
+  ];
+  const pull = (ref: string, fullName: string | null, state = "open", title = ref) => ({
+    state, title, draft: true,
+    head: { ref, label: `org:${ref}`, sha: "a", repo: fullName ? { full_name: fullName } : null },
+  });
+  const refs = ["refs/heads/research/topic", "refs/remotes/origin/already-fetched"];
+  const pulls = [
+    pull("research/topic", "ORG/Project", "open", "Research governance"),
+    pull("research/topic", "org/project", "open", "Research governance"),
+    pull("research/topic", "org/project", "open", "Coordinate stock governance"),
+    pull("research/topic", "org/same-owner-fork", "open", "Wrong repository"),
+    pull("already-fetched", "org/project"),
+    pull("closed", "org/project", "closed"),
+    pull("same-owner-fork", "org/push-fork"),
+    pull("deleted-fork", null),
+    pull("HEAD", "org/project"),
+  ];
+
+  expect([...unfetchedOriginPulls(refs, remotes, "github.com", pulls)]).toEqual([
+    ["refs/remotes/origin/research/topic", ["Research governance", "Coordinate stock governance"]],
+  ]);
 });
 
 test("restores session by default and honors an explicit opt-out", () => {

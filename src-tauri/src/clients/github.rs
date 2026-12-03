@@ -56,11 +56,17 @@ pub struct RepoRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchRepoRef {
+    pub full_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BranchRef {
     #[serde(rename = "ref")]
     pub r#ref: String,
     pub sha: String,
     pub label: Option<String>,
+    pub repo: Option<BranchRepoRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
