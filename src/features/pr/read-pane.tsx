@@ -1196,7 +1196,7 @@ const FileSection = memo(function FileSection({
     const isComposing = c && c.path === f.filename && c.side === side && c.line === line;
     if (!here.length && !dh.length && !isComposing && !step) return null;
     return (
-      <div className="grid max-w-[760px] gap-2">
+      <div className="grid max-w-[760px] grid-cols-1 gap-2">
         {step ? (
           <StepCard
             g={ctx.guided}
