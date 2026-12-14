@@ -9,12 +9,14 @@ import {
   ChevronUp,
   Columns2,
   ExternalLink,
+  GitCompareArrows,
+  Link2,
   Moon,
   PanelLeftClose,
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useRegisterCommands } from "@/app/commands";
 import { useKeyScope } from "@/app/keys";
@@ -36,13 +38,13 @@ import { prId } from "@/effect/services/Inbox";
 import { prefsStore, tomorrowMorning, usePrefs } from "@/effect/services/Prefs";
 import { rememberSelection } from "@/features/list/list";
 import { age } from "@/features/list/row";
-import { MoreMenu } from "@/features/pr/actions";
+import { BranchReviewMenu, copyPullLink, MoreMenu } from "@/features/pr/actions";
 import { prContext } from "@/features/pr/ai";
 import { anchorDraft, commentVersion, formatInlineDrafts, mapDraft } from "@/features/pr/branch-review";
 import { BranchReviewLink, currentPullDiff } from "@/features/pr/branch-review-link";
 import { AskDrawer } from "@/features/pr/ask";
 import { AutoFixButton } from "@/features/pr/autofix";
-import { useLocalClone } from "@/features/pr/clone";
+import { useLocalCloneLookup } from "@/features/pr/clone";
 import { SubmitDialog, SubmitReviewButton } from "@/features/pr/decide";
 import { lineId } from "@/features/pr/diff";
 import { EditableTitle } from "@/features/pr/editable";
@@ -62,6 +64,7 @@ import {
 import {
   getReview,
   pullReviewKey,
+  reconcileViewedFiles,
   reviewStore,
   updateReview,
   useLastEvent,
@@ -73,7 +76,8 @@ import { UserCard } from "@/features/pr/user-card";
 import { hunkStarts } from "@/features/pr/virtual-diff";
 import { useWorkspace } from "@/features/pr/workspace";
 import type { AiAction } from "@/lib/ai-actions";
-import { copyNamedLink } from "@/lib/clipboard";
+import { toLocalId } from "@/lib/local-id";
+import { APP_STORE } from "@/lib/edition";
 import { readingMinutes } from "@/lib/estimate";
 import type { GuidedPlan, GuidedStep } from "@/lib/guided";
 import { boundaryCrossings, dependentsOf, ownerOf } from "@/lib/monorepo";
@@ -137,7 +141,35 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const originMeta = PR_ORIGINS[origin];
   const qc = useQueryClient();
   const auth = useAuth();
-  const pr = usePullRequest(ref, !branch && !auth.loading);
+  const pr = usePullRequest(ref, !branch && !auth.loading && auth.signedIn);
+  const [refreshingPull, setRefreshingPull] = useState(false);
+  const refreshReview = useCallback(async () => {
+    if (branch) {
+      await branch.refresh();
+      return;
+    }
+    if (refreshingPull) return;
+    setRefreshingPull(true);
+    try {
+      const queryKey = ["pull", ref.owner, ref.repo, ref.number];
+      const isDiffQuery = (key: readonly unknown[]) => key[4] === "detail" || key[4] === "files";
+      await qc.cancelQueries({ queryKey, predicate: (query) => isDiffQuery(query.queryKey) });
+      const { pull, files, revision } = await currentPullDiff(ref, { requireOpen: false });
+      qc.setQueryData(pullKey(ref, "detail"), pull);
+      qc.setQueryData(pullKey(ref, "files"), files);
+      qc.setQueryData(pullKey(ref, "latest-revision"), revision);
+      await qc.invalidateQueries({
+        queryKey,
+        predicate: (query) => !isDiffQuery(query.queryKey),
+      });
+    } catch (error) {
+      toast.fail("Couldn’t refresh the pull request", error);
+    } finally {
+      setRefreshingPull(false);
+    }
+  }, [branch?.refresh, qc, ref, refreshingPull]);
+  const refreshingReview = branch?.refreshing ?? refreshingPull;
+  const updateAvailable = branch?.updateAvailable ?? pr.updateAvailable;
   const inbox = usePullRequestInbox();
   const prefs = usePrefs();
 
@@ -250,32 +282,31 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
   const scrollRef = useRef<HTMLDivElement>(null);
   const readNavigation = useRef<ReadNavigation | null>(null);
 
-  const githubClone = useLocalClone(ref.owner, ref.repo, !branch);
+  const { path: githubClone, loading: findingClone } = useLocalCloneLookup(ref.owner, ref.repo, !branch);
   const clone = branch?.path ?? githubClone;
   const stack = useStack(ref, origin, !branch);
   const reviewable = !branch && isReviewablePull(pull);
   const composeReview = !!branch || reviewable;
   const canEdit = reviewable && auth.viewer?.login === pull?.user.login;
 
-  // The head you read last time: a push resets the read marks, and the read
-  // opens with what changed. Shown for one visit, then forgotten.
+  // Wait for the comparison data before reconciling what the reviewer has read.
   const handledHead = useRef<string | null>(null);
-  useEffect(() => {
-    const sha = branch && pull ? `${pull.base.sha}:${pull.head.sha}` : pull?.head.sha;
-    if (!sha || handledHead.current === sha) return;
-    handledHead.current = sha;
-    const r = getReview(prKey);
-    if (r.headSha === sha) {
-      if (r.previousHead) updateReview(prKey, (x) => ({ ...x, previousHead: null }));
-      return;
-    }
-    updateReview(prKey, (x) => ({
-      ...x,
-      headSha: sha,
-      previousHead: x.headSha,
-      viewed: [],
-    }));
-  }, [branch?.key, pull?.base.sha, pull?.head.sha, prKey]);
+  const viewedRevision = branch && pull ? `${pull.base.sha}:${pull.head.sha}` : pull?.head.sha;
+  const viewedBase = pull?.base.sha;
+  const fileSnapshot = branch ? (pull ? branch.files : undefined) : pr.files.data;
+  const filesReady = !!branch || (!pr.files.isFetching && !pr.pull.isFetching &&
+    !pr.files.isError && !pr.pull.isError);
+  useLayoutEffect(() => {
+    if (!viewedRevision || !fileSnapshot || !filesReady) return;
+    const openingRevision = handledHead.current !== viewedRevision;
+    handledHead.current = viewedRevision;
+    updateReview(prKey, (current) => {
+      const next = reconcileViewedFiles(current, viewedRevision, fileSnapshot, viewedBase);
+      return openingRevision && current.headSha === viewedRevision && next.previousHead
+        ? { ...next, previousHead: null }
+        : next;
+    });
+  }, [fileSnapshot, filesReady, prKey, review.viewed, viewedBase, viewedRevision]);
   useEffect(
     () => () => updateReview(prKey, (x) => ({ ...x, seenAt: new Date().toISOString() })),
     [prKey],
@@ -1263,15 +1294,17 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
           key: "v",
           run: toggleCurrentViewed,
         },
+        ...(branch || pull ? [{
+          id: "refresh-review",
+          label: "Refresh review",
+          run: () => void refreshReview(),
+        }] : []),
         ...(branch ? [] : [{ id: "snooze", label: "Snooze until tomorrow", key: "s", run: snooze },
         {
           id: "copy",
           label: "Copy the link",
           run: () => {
-            if (pull)
-              void copyNamedLink(pull.title, pull.html_url)
-                .then(() => toast.say("Link copied"))
-                .catch(() => toast.fail("Couldn’t copy the link"));
+            if (pull) copyPullLink(pull);
           },
         },
         {
@@ -1292,6 +1325,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         pull,
         openAiReview,
         layers.planWithModel,
+        refreshReview,
         composeReview,
       ],
     ),
@@ -1337,14 +1371,14 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </span>
       ) : null}
       <span className="flex-1" />
-      {branch ? (
+      {branch || pull ? (
         <IconButton
-          label={branch.refreshing ? "Refreshing branch comparison…" : "Refresh branch comparison"}
-          onClick={() => void branch.refresh()}
-          disabled={branch.refreshing}
+          label={refreshingReview ? "Refreshing review…" : "Refresh review"}
+          onClick={() => void refreshReview()}
+          disabled={refreshingReview}
         >
           <RefreshCw
-            className={branch.refreshing ? "size-4 animate-spin" : "size-4"}
+            className={refreshingReview ? "size-4 animate-spin" : "size-4"}
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -1375,35 +1409,14 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </>
       ) : null}
       {!branch && pull ? (
-        <IconButton label="Open on GitHub" onClick={() => safeOpenUrl(pull.html_url)}>
-          <ExternalLink className="size-4" strokeWidth={1.75} />
-        </IconButton>
-      ) : null}
-      {!branch && pull ? (
-        <MoreMenu
-          prRef={ref}
-          pull={pull}
-          clone={clone}
-          stack={stack.stack}
-          primaryMerge={approvedPr === prKey || myReview?.state === "APPROVED"}
-          onRefresh={pr.refresh}
-          onMerged={() => {
-            // GitHub can briefly return the pre-merge representation. Keep this page on the
-            // PR and move its controls to the final state immediately instead of advancing.
-            qc.setQueryData(pullKey(ref, "detail"), (current: typeof pull) =>
-              current
-                ? {
-                    ...current,
-                    merged: true,
-                    state: "closed",
-                    auto_merge: null,
-                  }
-                : current,
-            );
-            prefsStore.update((p) => (p.done.includes(id) ? p : { ...p, done: [...p.done, id] }));
-            void qc.invalidateQueries({ queryKey: ["inbox"] });
-          }}
-        />
+        <>
+          <IconButton label="Copy PR link" onClick={() => copyPullLink(pull)}>
+            <Link2 className="size-4" strokeWidth={1.75} aria-hidden="true" />
+          </IconButton>
+          <IconButton label="Open on GitHub" onClick={() => safeOpenUrl(pull.html_url)}>
+            <ExternalLink className="size-4" strokeWidth={1.75} />
+          </IconButton>
+        </>
       ) : null}
     </>,
     "page",
@@ -1426,8 +1439,8 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
       reviewedFiles,
       files.length,
       view,
-      branch?.refresh,
-      branch?.refreshing,
+      refreshReview,
+      refreshingReview,
     ],
   );
 
@@ -1443,7 +1456,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             variant="ghost"
             size="sm"
             type="button"
-            onClick={() => void (branch ? branch.refresh() : pr.refresh())}
+            onClick={() => void refreshReview()}
             className="mt-3 h-7 rounded-md border border-edge bg-raise px-3 text-[12.5px] text-ink"
           >
             Try again
@@ -1492,13 +1505,46 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     <>
       {branch?.comparisonForm}
       <header className="pr-review-header border-b border-hair px-8 pt-5 pb-3">
-        {pull ? (
-          <EditableTitle title={pull.title} canEdit={canEdit} onSave={saveTitle} />
-        ) : (
-          <h1 className="selectable text-[20px] font-semibold tracking-[-0.02em] text-ink">
-            {title}
-          </h1>
-        )}
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            {pull ? (
+              <EditableTitle title={pull.title} canEdit={canEdit} onSave={saveTitle} />
+            ) : (
+              <h1 className="selectable text-[20px] font-semibold tracking-[-0.02em] text-ink">
+                {title}
+              </h1>
+            )}
+          </div>
+          {branch ? (
+            <BranchReviewMenu refreshing={refreshingReview} onRefresh={() => void refreshReview()} />
+          ) : pull ? (
+            <MoreMenu
+              prRef={ref}
+              pull={pull}
+              clone={clone}
+              stack={stack.stack}
+              primaryMerge={approvedPr === prKey || myReview?.state === "APPROVED"}
+              onRefresh={pr.refresh}
+              onRefreshReview={() => void refreshReview()}
+              onMerged={() => {
+                // GitHub can briefly return the pre-merge representation. Keep this page on the
+                // PR and move its controls to the final state immediately instead of advancing.
+                qc.setQueryData(pullKey(ref, "detail"), (current: typeof pull) =>
+                  current
+                    ? {
+                        ...current,
+                        merged: true,
+                        state: "closed",
+                        auto_merge: null,
+                      }
+                    : current,
+                );
+                prefsStore.update((p) => (p.done.includes(id) ? p : { ...p, done: [...p.done, id] }));
+                void qc.invalidateQueries({ queryKey: ["inbox"] });
+              }}
+            />
+          ) : null}
+        </div>
         <div className="pr-summary-line">
           <span className="pr-state">
             {branch ? "Local branch" : pull?.merged
@@ -1602,6 +1648,33 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
                 <span className="pr-ai-review-dot size-1.5 rounded-full" aria-hidden />
               ) : null}
             </Button>
+            {!APP_STORE && !branch && pull ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="pr-header-action"
+                disabled={findingClone}
+                onClick={() => {
+                  if (!githubClone) {
+                    toast.act("Add a local checkout to compare branches", "Local repositories",
+                      () => void navigate({ to: "/local" }));
+                    return;
+                  }
+                  void navigate({
+                    to: "/local/$id/review",
+                    params: { id: toLocalId(githubClone) },
+                    search: {
+                      suggestedHead: pull.head.label ?? pull.head.ref,
+                      suggestedBase: pull.base.label ?? pull.base.ref,
+                    },
+                  });
+                }}
+              >
+                <GitCompareArrows className="size-4" aria-hidden="true" />
+                Compare branches
+              </Button>
+            ) : null}
             {branch && pull ? (
               <BranchReviewLink branchKey={prKey} head={branch.head} base={branch.base} remotes={branch.remotes} files={files} />
             ) : null}
@@ -1859,18 +1932,18 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
         </TabsTab>
         </> : null}
       </TabsList>
-      {branch?.updateAvailable ? (
+      {updateAvailable ? (
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-[12.5px] text-ink">
           <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
-          <p role="status" className="flex-1">This comparison has branch updates.</p>
+          <p role="status" className="flex-1">Updates are available for this review.</p>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={branch.refreshing}
-            onClick={() => void branch.refresh()}
+            disabled={refreshingReview}
+            onClick={() => void refreshReview()}
           >
-            {branch.refreshing ? "Refreshing…" : "Refresh review"}
+            {refreshingReview ? "Refreshing…" : "Refresh review"}
           </Button>
         </div>
       ) : null}

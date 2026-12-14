@@ -307,7 +307,6 @@ export function SettingsContent() {
                   value={prefs.appearance}
                   onChange={(v) => set("appearance", v)}
                   options={[
-                    { value: "dark", label: "Dark" },
                     ...REVIEW_THEMES,
                     { value: "system", label: "System" },
                     { value: "sunset", label: "Sunset" },

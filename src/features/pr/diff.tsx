@@ -3,6 +3,7 @@ import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEff
 
 import {
   type DiffLine,
+  type Gap,
   gapsOf,
   hideWhitespaceOnly,
   type Hunk,
@@ -62,6 +63,7 @@ export interface DiffProps {
 }
 
 const lineKey = (side: Side, n: number) => `${side}${n}`;
+const CONTEXT_BATCH_SIZE = 20;
 /** The DOM id of one diff line, unique across files. */
 export const lineId = (prefix: string, side: Side, n: number) => `${prefix}-${lineKey(side, n)}`;
 
@@ -128,9 +130,17 @@ export function Diff({
   }, [patch, hideWhitespace, wholeFile]);
   const gaps = useMemo(() => gapsOf(hunks), [hunks]);
   const splitRows = useMemo(() => split ? hunks.map(toSplit) : [], [hunks, split]);
-  const fileLines = useMemo(() => fullText?.split("\n") ?? null, [fullText]);
+  const fileLines = useMemo(() => {
+    if (fullText == null) return null;
+    const lines = fullText.split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  }, [fullText]);
   const intra = useMemo(() => intraPairs(hunks), [hunks]);
-  const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set());
+  const [expanded, setExpanded] = useState<ReadonlyMap<Gap, number>>(() => new Map());
+  useEffect(() => {
+    setExpanded((current) => current.size ? new Map() : current);
+  }, [gaps]);
   const lang = useMemo(() => detectLanguage(filename), [filename]);
 
   // Press a `+` or a line number, drag to the last line, let go: one composer
@@ -217,36 +227,31 @@ export function Diff({
 
   const cols = split ? 4 : 3;
   const codeCls = wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre";
-  const expand = (i: number) => {
-    setExpanded((s) => new Set([...s, i]));
-    if (fileLines == null) onNeedFullText?.();
+  const gapWindows = gaps.map((gap, i) => {
+    const requested = expanded.get(gap) ?? 0;
+    const end = fileLines ? Math.min(gap.toNew ?? fileLines.length, fileLines.length) : gap.toNew;
+    const total = end == null ? null : Math.max(0, end - gap.fromNew + 1);
+    const count = fileLines ? Math.min(requested, total ?? 0) : 0;
+    return {
+      requested,
+      count,
+      start: i === 0 ? (total ?? 0) - count : 0,
+      remaining: total == null ? null : total - count,
+    };
+  });
+  const expand = (gap: Gap, count: number) => {
+    setExpanded((current) => new Map(current).set(gap, (current.get(gap) ?? 0) + count));
+    if (!fileLines) onNeedFullText?.();
   };
-  const gapRow = (i: number, start = 0, count = Infinity) => {
-    const g = gaps[i];
-    const size = g.toNew == null ? null : g.toNew - g.fromNew + 1;
-    if (size != null && size <= 0) return null;
-    if (!expanded.has(i))
-      return <GapRow key={`g${i}`} cols={cols} size={size} onExpand={() => expand(i)} />;
-    if (!fileLines)
-      return (
-        <tr key={`g${i}`} className="bg-sink">
-          <td colSpan={cols} className="px-3 py-0.5 text-[11.5px] text-ink-3">
-            {fullText === null ? "The file isn’t available at this commit." : "Loading the file…"}
-          </td>
-        </tr>
-      );
-    const from = g.fromNew + start;
-    const to = Math.min(g.toNew ?? fileLines.length, from + count - 1);
+  const contextRows = (gap: Gap, start: number, count: number) => {
+    if (!fileLines || count === 0) return null;
     const rows: ContextRow[] = [];
-    for (let n = from; n <= to; n++) {
-      const text = fileLines[n - 1];
-      if (text === undefined) break;
-      rows.push({ oldLine: g.fromOld + (n - g.fromNew), newLine: n, text });
+    for (let offset = start; offset < start + count; offset++) {
+      const newLine = gap.fromNew + offset;
+      rows.push({ oldLine: gap.fromOld + offset, newLine, text: fileLines[newLine - 1] });
     }
-    if (rows.length === 0) return null;
     return (
       <ContextRows
-        key={`g${i}`}
         rows={rows}
         split={split}
         lang={lang}
@@ -259,10 +264,9 @@ export function Diff({
   };
 
   const tableRows = hunks.reduce((sum, hunk, i) =>
-    sum + (split ? splitRows[i].length : hunk.lines.length), 0);
-  const hasLargeGap = !!fileLines && gaps.some((gap, i) =>
-    expanded.has(i) && (gap.toNew ?? fileLines.length) - gap.fromNew + 1 > DIFF_CHUNK_SIZE,
-  );
+    sum + (split ? splitRows[i].length : hunk.lines.length), 0) +
+    gapWindows.reduce((sum, gap) => sum + gap.count, 0);
+  const hasLargeGap = gapWindows.some((gap) => gap.count > DIFF_CHUNK_SIZE);
   const windowed = !!scrollRef && (tableRows > DIFF_CHUNK_SIZE * 3 || hasLargeGap);
   // A deep jump and an open composer both need their row even if it is offscreen.
   const pinnedLines = [
@@ -273,22 +277,41 @@ export function Diff({
     pinnedLines.some(({ side, line }) => (side === "L" ? oldLine : newLine) === line);
   const renderGap = (i: number) => {
     const gap = gaps[i];
-    if (!fileLines || !expanded.has(i)) return <tbody>{gapRow(i)}</tbody>;
-    const total = Math.min(gap.toNew ?? fileLines.length, fileLines.length) - gap.fromNew + 1;
-    if (total <= DIFF_CHUNK_SIZE) return <tbody>{gapRow(i)}</tbody>;
-    return Array.from({ length: Math.ceil(total / DIFF_CHUNK_SIZE) }, (_, index) => {
-      const start = index * DIFF_CHUNK_SIZE;
-      const count = Math.min(DIFF_CHUNK_SIZE, total - start);
-      const pinned = pinnedLines.some(({ side, line }) => {
-        const first = (side === "L" ? gap.fromOld : gap.fromNew) + start;
-        return line >= first && line < first + count;
-      });
-      return (
-        <DiffChunk key={`g${i}-${index}`} count={count} cols={cols} scrollRef={scrollRef} pinned={pinned}>
-          {() => gapRow(i, start, count)}
-        </DiffChunk>
-      );
-    });
+    const { requested, start, count, remaining } = gapWindows[i];
+    const batch = Math.min(CONTEXT_BATCH_SIZE, remaining ?? CONTEXT_BATCH_SIZE);
+    let control = null;
+    if (batch > 0 && (fileLines || onNeedFullText)) {
+      control = requested > 0 && !fileLines ? (
+        <tr className="bg-sink">
+          <td colSpan={cols} className="px-3 py-0.5 text-[11.5px] text-ink-3">
+            {fullText === null ? "The file isn’t available at this commit." : "Loading the file…"}
+          </td>
+        </tr>
+      ) : <GapRow cols={cols} size={batch} remaining={remaining} onExpand={() => expand(gap, batch)} />;
+    }
+    const controlRows = windowed && control ? <tbody>{control}</tbody> : control;
+    let context: ReactNode = null;
+    if (count > 0) {
+      if (!windowed) {
+        context = contextRows(gap, start, count);
+      } else {
+        context = Array.from({ length: Math.ceil(count / DIFF_CHUNK_SIZE) }, (_, index) => {
+          const offset = index * DIFF_CHUNK_SIZE;
+          const firstLine = start + offset;
+          const length = Math.min(DIFF_CHUNK_SIZE, count - offset);
+          const pinned = pinnedLines.some(({ side, line }) => {
+            const first = (side === "L" ? gap.fromOld : gap.fromNew) + firstLine;
+            return line >= first && line < first + length;
+          });
+          return (
+            <DiffChunk key={firstLine} count={length} cols={cols} scrollRef={scrollRef} pinned={pinned}>
+              {() => contextRows(gap, firstLine, length)}
+            </DiffChunk>
+          );
+        });
+      }
+    }
+    return i === 0 ? <>{controlRows}{context}</> : <>{context}{controlRows}</>;
   };
   const renderHunk = (hunk: Hunk, hunkIndex: number, start = 0, count?: number) => {
     const props = { hunk, lang, under, onComment, idPrefix, codeCls, pick, intra, aside };
@@ -347,11 +370,11 @@ export function Diff({
           <tbody>
             {hunks.map((hunk, i) => (
               <Fragment key={`${hunk.header}-${i}`}>
-                {gapRow(i)}
+                {renderGap(i)}
                 {renderHunk(hunk, i)}
               </Fragment>
             ))}
-            {gapRow(hunks.length)}
+            {renderGap(hunks.length)}
           </tbody>
         )}
       </table>
@@ -521,14 +544,16 @@ function HunkHeader({ text, cols, aside }: { text: string; cols: number; aside?:
   );
 }
 
-/** The fold between hunks: how much is hidden, one click to see it. */
+/** Reveal one batch of the hidden context. */
 function GapRow({
   cols,
   size,
+  remaining,
   onExpand,
 }: {
   cols: number;
-  size: number | null;
+  size: number;
+  remaining: number | null;
   onExpand: () => void;
 }) {
   return (
@@ -540,9 +565,10 @@ function GapRow({
           className="flex h-6 items-center gap-2 text-ink-3 hover:text-ink"
         >
           <UnfoldVertical className="size-3.5" strokeWidth={1.75} />
-          {size == null
-            ? "Expand to the end of the file"
-            : `Expand ${size} unchanged line${size === 1 ? "" : "s"}`}
+          {`Expand ${size} unchanged line${size === 1 ? "" : "s"}`}
+          {remaining != null && remaining > size ? (
+            <span className="text-ink-3">· {remaining} hidden</span>
+          ) : null}
         </button>
       </td>
     </tr>

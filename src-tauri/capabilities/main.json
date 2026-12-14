@@ -24,6 +24,7 @@
     "os:default",
     "os:allow-hostname",
     "clipboard-manager:default",
+    "clipboard-manager:allow-write-text",
     "global-shortcut:default",
     "window-state:default",
     "sql:default",

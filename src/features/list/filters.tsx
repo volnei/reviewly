@@ -87,9 +87,11 @@ const storeOf = (key: string) => {
   return s;
 };
 
+export const listFilterKey = (list: string, workspace: string | null): string =>
+  `${list}:${list === "prs" ? "all" : workspace ?? "all"}`;
+
 export function useListFilter(key: string): [ListFilter, (patch: Partial<ListFilter>) => void] {
-  const workspace = useWorkspace();
-  const scopedKey = `${key}:${workspace ?? "all"}`;
+  const scopedKey = listFilterKey(key, useWorkspace());
   const s = storeOf(scopedKey);
   const state = useSyncExternalStore(
     (l) => {
@@ -193,15 +195,17 @@ const viewsStore = persistedStore<{ views: ReadonlyArray<SavedView> }>(
 /** The saved views, of one list or all; the snapshot is the store's own array, so React never loops. */
 export function useSavedViews(list?: string): ReadonlyArray<SavedView> {
   const workspace = useWorkspace();
-  const scopedList = list ? `${list}:${workspace ?? "all"}` : undefined;
+  const scopedList = list ? listFilterKey(list, workspace) : undefined;
   const views = useStore(viewsStore, (s) => s.views);
   return useMemo(
     () =>
-      views.filter((v) =>
-        list
+      views.filter((v) => {
+        const [viewList, scope] = v.list.split(":");
+        if (viewList === "prs") return !list || list === "prs";
+        return list
           ? v.list === scopedList || (!workspace && v.list === list)
-          : v.list.endsWith(`:${workspace ?? "all"}`) || (!workspace && !v.list.includes(":")),
-      ),
+          : scope === (workspace ?? "all") || (!workspace && !scope);
+      }),
     [views, list, scopedList, workspace],
   );
 }
@@ -234,9 +238,14 @@ export function deleteSavedView(id: string) {
 
 /** Put a saved view's filter on its list, from anywhere (the palette). */
 export function applyView(view: SavedView) {
-  const key = view.list.includes(":") ? view.list : `${view.list}:all`;
+  const [list, scope = "all"] = view.list.split(":");
+  const key = listFilterKey(list, scope);
   const s = storeOf(key);
-  s.state = deserializeFilter(view.filter);
+  const filter = deserializeFilter(view.filter);
+  // Keep the repository of legacy PR views now that discovery is global.
+  s.state = list === "prs" && scope !== "all" && !filter.repos.size
+    ? { ...filter, repos: new Set([scope]) }
+    : filter;
   persistFilter(key, s.state);
   for (const l of s.listeners) l();
 }
@@ -299,16 +308,17 @@ export function applyFilter(items: ReadonlyArray<Ranked>, f: ListFilter): Ranked
 
 /**
  * A PR filter decides which stacks are relevant, not which dependency layers
- * may disappear. Once one layer matches, keep the complete visible stack so a
- * consumer is never shown without the foundation it depends on.
+ * may disappear. Keep the eligible layers of matching stacks together. Drafts
+ * enter the PR discovery list only when the status filter includes them.
  */
 export function applyFilterWithStacks(items: ReadonlyArray<Ranked>, f: ListFilter): Ranked[] {
-  const matches = applyFilter(items, f);
+  const eligible = f.statuses.has("draft") ? items : items.filter((item) => prStatusOf(item) !== "draft");
+  const matches = applyFilter(eligible, f);
   const matchedIds = new Set(matches.map((item) => item.id));
   const matchedStacks = new Set(
     matches.flatMap((item) => (item.stack ? [`${item.repo}#stack${item.stack.number}`] : [])),
   );
-  return items.filter(
+  return eligible.filter(
     (item) =>
       matchedIds.has(item.id) ||
       (item.stack && matchedStacks.has(`${item.repo}#stack${item.stack.number}`)),
@@ -321,6 +331,13 @@ const toggle = <T,>(set: ReadonlySet<T>, v: T): Set<T> => {
   else n.add(v);
   return n;
 };
+
+export function toggleDraftStatus(statuses: ReadonlySet<PrStatus>): ReadonlySet<PrStatus> {
+  const next = new Set<PrStatus>(statuses.size ? statuses : ["open"]);
+  if (!next.delete("draft")) next.add("draft");
+  if (next.size === 1 && next.has("open")) next.clear();
+  return next;
+}
 
 /** Off → include → exclude → off. */
 const cycle = (m: ReadonlyMap<string, Tri>, l: string): Map<string, Tri> => {
@@ -376,6 +393,7 @@ type FilterShow = {
   kinds?: boolean;
   verdicts?: boolean;
   statuses?: boolean;
+  includeDrafts?: boolean;
   labels?: boolean;
   authors?: boolean;
   codeOwners?: boolean;
@@ -402,6 +420,7 @@ interface FilterField {
 export function FilterBar({
   id,
   items,
+  repositories,
   filter,
   set,
   show,
@@ -411,6 +430,7 @@ export function FilterBar({
 }: {
   id: string;
   items: ReadonlyArray<Ranked>;
+  repositories?: ReadonlyArray<string>;
   filter: ListFilter;
   set: (patch: Partial<ListFilter>) => void;
   show: FilterShow;
@@ -461,18 +481,21 @@ export function FilterBar({
           remove: (value) => change(new Set([...values].filter((v) => v !== value))),
         });
     };
-    if (show.repos)
+    if (show.repos) {
+      const counts = new Map(count(items, (item) => item.repo));
+      const options = [...new Set([...(repositories ?? []), ...counts.keys()])];
       multi(
         "repos",
         "Repository",
-        count(items, (i) => i.repo).map(([value, n]) => ({
+        options.map((value) => ({
           value,
           label: value,
-          count: n,
+          count: counts.get(value) ?? 0,
         })),
         filter.repos,
         (repos) => set({ repos }),
       );
+    }
     if (show.authors)
       multi(
         "authors",
@@ -602,7 +625,7 @@ export function FilterBar({
         remove: () => set({ stacked: false }),
       });
     return out;
-  }, [items, filter, set, show]);
+  }, [items, repositories, filter, set, show]);
   const tokens = fields.flatMap((field) =>
     field.values.map((value) => ({
       field,
@@ -622,7 +645,7 @@ export function FilterBar({
             unstyled
             value={filter.q}
             onChange={(e) => set({ q: e.target.value })}
-            placeholder="Search title, author or #number…"
+            placeholder={show.repos ? "Search title, repo, author or #number…" : "Search title, author or #number…"}
             aria-label="Search this list"
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -646,6 +669,23 @@ export function FilterBar({
         <FilterPicker
           fields={fields}
           filter={filter}
+          quickFilter={
+            show.includeDrafts ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="mb-2 w-full justify-start"
+                aria-pressed={filter.statuses.has("draft")}
+                onClick={() => set({ statuses: toggleDraftStatus(filter.statuses) })}
+              >
+                <span className="filter-check" aria-hidden="true">
+                  {filter.statuses.has("draft") ? <Check size={13} /> : null}
+                </span>
+                Include drafts
+              </Button>
+            ) : null
+          }
           footer={
             naming ? (
               <form
@@ -653,7 +693,7 @@ export function FilterBar({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!name.trim()) return;
-                  saveView(`${id}:${workspace ?? "all"}`, name.trim(), filter);
+                  saveView(listFilterKey(id, workspace), name.trim(), filter);
                   setName("");
                   setNaming(false);
                 }}
@@ -765,6 +805,7 @@ function FilterPicker({
   fields,
   filter,
   trigger,
+  quickFilter,
   footer,
   initial,
   compact = false,
@@ -772,6 +813,7 @@ function FilterPicker({
   fields: FilterField[];
   filter: ListFilter;
   trigger: ReactNode;
+  quickFilter?: ReactNode;
   footer?: ReactNode;
   initial?: string;
   compact?: boolean;
@@ -797,6 +839,7 @@ function FilterPicker({
         {trigger}
       </PopoverTrigger>
       <PopoverPopup align="start" className="filter-picker-popup">
+        {quickFilter}
         <div className="filter-picker-layout">
           <div className="filter-field-list" role="group" aria-label="Filter fields">
             {fields.map((f) => (

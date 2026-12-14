@@ -55,6 +55,7 @@ export class Git extends Context.Service<
     readonly mergeLab: (path: string, prs: ReadonlyArray<number>) => Fx<S.MergeLabResult>;
     readonly branchReviewRefs: (path: string) => Fx<S.LocalBranchReviewRefs>;
     readonly branchReviewRevision: (path: string, head: string, base: string) => Fx<S.LocalBranchRevision>;
+    readonly branchReviewFetchOrigin: (path: string, head: string, base: string) => Fx<void>;
     readonly branchReview: (path: string, head: string, base: string) => Fx<S.LocalBranchReview>;
     readonly branchReviewFile: (path: string, head: string, file: string) => Fx<string>;
     readonly branchChanges: (path: string) => Fx<S.BranchChanges>;
@@ -173,6 +174,8 @@ export const GitLive = Layer.effect(
       mergeLab: (path, prs) => t.invoke("git_merge_lab", { path, prs }, S.MergeLabResult),
       branchReviewRefs: (path) => t.invoke("git_branch_review_refs", { path }, S.LocalBranchReviewRefs),
       branchReviewRevision: (path, head, base) => t.invoke("git_branch_review_revision", { path, head, base }, S.LocalBranchRevision),
+      branchReviewFetchOrigin: (path, head, base) =>
+        t.invoke("git_branch_review_fetch_origin", { path, head, base }, S.Unit).pipe(Effect.asVoid),
       branchReview: (path, head, base) => t.invoke("git_branch_review", { path, head, base }, S.LocalBranchReview),
       branchReviewFile: (path, head, file) => t.invoke("git_branch_review_file", { path, head, file }, Schema.String),
       branchChanges: (path) => t.invoke("git_branch_changes", { path }, S.BranchChanges),

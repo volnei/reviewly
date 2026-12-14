@@ -6,8 +6,10 @@ import {
   applyFilterWithStacks,
   deserializeFilter,
   isFiltering,
+  listFilterKey,
   savedViewPath,
   serializeFilter,
+  toggleDraftStatus,
 } from "../src/features/list/filters";
 
 const pr = (id: string, patch: Partial<Ranked> = {}): Ranked => ({
@@ -94,6 +96,16 @@ describe("Shared list filters", () => {
       "draft",
     ]);
   });
+  test("PR discovery hides drafts until enabled and keeps open PRs when enabling them", () => {
+    const items = [pr("open"), pr("draft", { draft: true })];
+    expect(applyFilterWithStacks(items, EMPTY_FILTER).map((item) => item.id)).toEqual(["open"]);
+
+    const statuses = toggleDraftStatus(EMPTY_FILTER.statuses);
+    const restored = deserializeFilter(serializeFilter({ ...EMPTY_FILTER, statuses }));
+    expect(applyFilterWithStacks(items, restored).map((item) => item.id)).toEqual(["open", "draft"]);
+    expect(toggleDraftStatus(restored.statuses).size).toBe(0);
+    expect([...toggleDraftStatus(new Set(["closed", "draft"]))]).toEqual(["closed"]);
+  });
   test("old saved views migrate their CI flag and preserve label exclusions", () => {
     const serialized = serializeFilter({
       ...EMPTY_FILTER,
@@ -129,6 +141,11 @@ describe("Shared list filters", () => {
     expect(savedViewPath({ list: "prs:acme/web" })).toBe("/prs");
     expect(savedViewPath({ list: "mentions:all" })).toBe("/mentions");
     expect(savedViewPath({ list: "unknown:all" })).toBe("/inbox");
+  });
+  test("PR discovery shares its filters across workspaces while the Inbox keeps its scope", () => {
+    expect(listFilterKey("prs", "one/app")).toBe("prs:all");
+    expect(listFilterKey("prs", null)).toBe("prs:all");
+    expect(listFilterKey("inbox", "one/app")).toBe("inbox:one/app");
   });
   test("bots and stacks can be combined without losing the rest of the selection", () => {
     const stack = { number: 1, position: 1, size: 2, base: "main" };

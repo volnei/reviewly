@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { GitBranch, GitPullRequest, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { useAuth } from "@/effect/services/Auth";
 import { usePrefs } from "@/effect/services/Prefs";
 import { persistedStore } from "@/effect/store";
@@ -36,6 +37,7 @@ export function ReviewTabs({ href, onSelect }: { href: string; onSelect: () => v
     : null;
   const active = useMemo(() => reviewTabFromHref(href), [href]);
   const [session, setSession] = useState<Session | null>(null);
+  const [newReviewOpen, setNewReviewOpen] = useState(false);
 
   useEffect(() => {
     if (!account) {
@@ -77,12 +79,18 @@ export function ReviewTabs({ href, onSelect }: { href: string; onSelect: () => v
       else void navigate({ to: "/prs", replace: true });
     }
   };
-  const newReview = () => {
+  const newPullReview = () => {
+    setNewReviewOpen(false);
+    onSelect();
+    void navigate({ to: "/prs" });
+  };
+  const newBranchReview = () => {
+    setNewReviewOpen(false);
     onSelect();
     if (active?.localId) {
       void navigate({ to: "/local/$id/review", params: { id: active.localId }, search: {} });
     } else {
-      void navigate({ to: APP_STORE ? "/prs" : "/local" });
+      void navigate({ to: "/local" });
     }
   };
 
@@ -123,15 +131,38 @@ export function ReviewTabs({ href, onSelect }: { href: string; onSelect: () => v
           );
         })}
       </div>
-      <button
-        type="button"
-        aria-label="New review"
-        title="New review"
-        className="grid size-7 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink"
-        onClick={newReview}
-      >
-        <Plus className="size-4" aria-hidden="true" />
-      </button>
+      {APP_STORE ? (
+        <button
+          type="button"
+          aria-label="New review"
+          title="New review"
+          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink"
+          onClick={newPullReview}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+        </button>
+      ) : (
+        <Popover open={newReviewOpen} onOpenChange={setNewReviewOpen}>
+          <PopoverTrigger
+            type="button"
+            aria-label="New review"
+            title="New review"
+            className="grid size-7 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+          </PopoverTrigger>
+          <PopoverPopup align="start" className="w-48 [&_[data-slot=popover-viewport]]:p-1">
+            <button type="button" onClick={newPullReview} className="flex h-8 w-full items-center gap-2 rounded px-2 text-left text-[12.5px] text-ink-2 hover:bg-raise hover:text-ink">
+              <GitPullRequest className="size-3.5" aria-hidden="true" />
+              Review a pull request
+            </button>
+            <button type="button" onClick={newBranchReview} className="flex h-8 w-full items-center gap-2 rounded px-2 text-left text-[12.5px] text-ink-2 hover:bg-raise hover:text-ink">
+              <GitBranch className="size-3.5" aria-hidden="true" />
+              Review a branch
+            </button>
+          </PopoverPopup>
+        </Popover>
+      )}
     </nav>
   );
 }

@@ -8,6 +8,7 @@ import { isNative } from "@/effect/Tauri";
 import { diffAppearanceTokens } from "@/lib/diff-appearance";
 
 export const REVIEW_THEMES = [
+  { value: "dark", label: "Original Dark" },
   { value: "oled", label: "OLED Black" },
   { value: "darcula", label: "Darcula" },
   { value: "light", label: "Light" },

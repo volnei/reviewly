@@ -3,13 +3,13 @@ import { Schema } from "effect";
 
 import type { PullFile } from "@/effect/schema";
 
-import { mapDraft, type ComparisonRevision } from "./branch-review";
+import { commentVersion, mapDraft, type ComparisonRevision } from "./branch-review";
 
 /**
  * What you have done on a pull request before sending anything: files read,
  * comments drafted, the summary half-written, the decision you leaned to.
  * Kept per PR on the machine, so leaving the page loses nothing, and keyed to
- * the head commit, so a push resets the read marks and tells you so.
+ * the head commit, so a push resets the read marks for files that changed.
  */
 const ReviewEvent = Schema.Literals(["COMMENT", "REQUEST_CHANGES", "APPROVE"]);
 const Draft = Schema.Struct({
@@ -50,6 +50,8 @@ const PrReview = Schema.Struct({
   /** The head you sent your last review against: the base of "what changed since". */
   reviewedSha: Schema.NullOr(Schema.String),
   viewed: Schema.Array(Schema.String),
+  viewedFileVersions: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  viewedBaseSha: Schema.optionalKey(Schema.String),
   fileFolds: Schema.optionalKey(Schema.Record(Schema.String, FileFold)),
   drafts: Schema.Array(Draft),
   body: Schema.String,
@@ -151,6 +153,69 @@ export const useReview = (prKey: string): PrReview =>
 
 export const useLastEvent = () => useStore(reviewStore, (s) => s.lastEvent);
 
+const fileVersions = new WeakMap<PullFile, string>();
+
+function fileVersion(file: PullFile): string {
+  const cached = fileVersions.get(file);
+  if (cached != null) return cached;
+  const patch = file.patch;
+  const version = JSON.stringify([
+    file.comparison_identity, file.sha, file.status, file.previous_filename,
+    file.additions, file.deletions, patch?.length, patch == null ? null : commentVersion(patch),
+  ]);
+  fileVersions.set(file, version);
+  return version;
+}
+
+/** Keep a Viewed mark only when it still belongs to the comparison being shown. */
+export function reconcileViewedFiles(
+  review: PrReview,
+  revision: string,
+  files: ReadonlyArray<PullFile>,
+  baseSha = review.viewedBaseSha,
+): PrReview {
+  const changedHead = review.headSha !== revision;
+  const changedBase = review.viewedBaseSha != null && review.viewedBaseSha !== baseSha;
+  const changedRevision = changedHead || changedBase;
+  const byPath = new Map(files.map((file) => [file.filename, file]));
+  const viewed: string[] = [];
+  const versions = new Map<string, string>();
+  const originalVersions = review.viewedFileVersions;
+  for (const path of review.viewed) {
+    const file = byPath.get(path);
+    if (!file) continue;
+    const currentVersion = fileVersion(file);
+    const previous = originalVersions && Object.hasOwn(originalVersions, path) ? originalVersions[path] : undefined;
+    const canIdentify = file.comparison_identity != null || file.patch != null ||
+      (!changedBase && file.sha != null);
+    if (previous == null ? changedRevision : previous !== currentVersion) continue;
+    if (changedRevision && !canIdentify) continue;
+    viewed.push(path);
+    versions.set(path, currentVersion);
+  }
+
+  const oldVersionCount = Object.keys(originalVersions ?? {}).length;
+  if (!changedRevision && review.viewedBaseSha === baseSha &&
+      viewed.length === review.viewed.length && versions.size === oldVersionCount &&
+      viewed.every((path) => versions.get(path) === originalVersions?.[path])) return review;
+
+  const fileFolds = review.fileFolds && { ...review.fileFolds };
+  if (fileFolds) {
+    for (const path of review.viewed) {
+      if (!versions.has(path) && fileFolds[path]?.viewed) delete fileFolds[path];
+    }
+  }
+  return {
+    ...review,
+    headSha: revision,
+    previousHead: changedHead ? review.headSha : review.previousHead,
+    viewedBaseSha: baseSha,
+    viewed,
+    viewedFileVersions: Object.fromEntries(versions),
+    fileFolds,
+  };
+}
+
 export type LinkedPull = NonNullable<PrReview["linkedPull"]>;
 
 /** Move drafts only once the user confirms the destination. Both reviews are written together. */
@@ -164,13 +229,16 @@ export function transferBranchReview(
   const state = reviewStore.get();
   const source = state.prs[branchKey] ?? EMPTY_REVIEW;
   const key = pullReviewKey(pull.host, `${pull.owner}/${pull.repo}`, pull.number);
-  const target = state.prs[key] ?? EMPTY_REVIEW;
+  const target = reconcileViewedFiles(state.prs[key] ?? EMPTY_REVIEW, remote.head, pullFiles, remote.base);
   const branchByName = new Map(branchFiles.map((file) => [file.filename, file]));
   const unchangedPaths = new Set(pullFiles.filter((file) => {
     const local = branchByName.get(file.filename);
     return local && local.patch != null && local.patch.replace(/\n$/, "") === file.patch?.replace(/\n$/, "");
   }).map((file) => file.filename));
   const carriedViewed = source.viewed.filter((path) => unchangedPaths.has(path));
+  const continued = reconcileViewedFiles({
+    ...target, viewed: [...new Set([...target.viewed, ...carriedViewed])],
+  }, remote.head, pullFiles, remote.base);
   const now = Date.now();
   reviewStore.set({
     ...state,
@@ -178,10 +246,7 @@ export function transferBranchReview(
       ...state.prs,
       [branchKey]: { ...source, linkedPull: pull, drafts: [], body: "", event: null, updatedAt: now },
       [key]: {
-        ...target,
-        headSha: remote.head,
-        previousHead: target.headSha === remote.head ? target.previousHead : target.headSha,
-        viewed: [...new Set([...(target.headSha === remote.head ? target.viewed : []), ...carriedViewed])],
+        ...continued,
         drafts: [...target.drafts, ...source.drafts.map((draft) => mapDraft(draft, pullFiles, remote, true))],
         body: [target.body, source.body].filter((body, index, bodies) => body && bodies.indexOf(body) === index).join("\n\n"),
         event: target.event ?? source.event,

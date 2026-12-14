@@ -81,7 +81,7 @@ async fn run_git(path: &str, args: &[&str], timeout: Duration) -> AppResult<Stri
 
 async fn run_git_stdout(path: &str, args: &[&str], timeout: Duration) -> AppResult<Vec<u8>> {
     let mut cmd = crate::commands::ai::cli_command("git");
-    cmd.arg("-C").arg(path);
+    cmd.arg("-C").arg(path).kill_on_drop(true);
     for a in args {
         cmd.arg(a);
     }
@@ -1913,6 +1913,52 @@ pub async fn git_branch_review_revision(
     Ok(BranchReviewRevision { head_sha, base_sha })
 }
 
+/// Update the selected origin-tracking refs without touching the working tree or local branches.
+#[tauri::command]
+pub async fn git_branch_review_fetch_origin(
+    path: String,
+    head: String,
+    base: String,
+) -> AppResult<()> {
+    let mut refspecs = Vec::new();
+    for selected in [&head, &base] {
+        let Some(branch) = selected.strip_prefix("refs/remotes/origin/") else {
+            continue;
+        };
+        if branch == "HEAD" {
+            continue;
+        }
+        git(&path, &["check-ref-format", selected]).await?;
+        let refspec = format!("+refs/heads/{branch}:{selected}");
+        if !refspecs.contains(&refspec) {
+            refspecs.push(refspec);
+        }
+    }
+    if refspecs.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec![
+        "-c",
+        "credential.interactive=false",
+        "-c",
+        "core.askPass=",
+        "fetch",
+        "--quiet",
+        "--atomic",
+        "--no-tags",
+        "--no-prune",
+        "--no-recurse-submodules",
+        "--no-auto-maintenance",
+        "--no-write-fetch-head",
+        "--refmap=",
+        "--",
+        "origin",
+    ];
+    args.extend(refspecs.iter().map(String::as_str));
+    git(&path, &args).await?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn git_branch_review(
     path: String,
@@ -1927,6 +1973,7 @@ pub async fn git_branch_review(
         &[
             "diff",
             "--raw",
+            "--no-abbrev",
             "--numstat",
             "--patch",
             "--no-color",
@@ -1967,9 +2014,9 @@ fn parse_branch_review_diff(output: &str) -> AppResult<Vec<crate::clients::githu
     let mut fields = metadata.split('\0').peekable();
     let mut files = Vec::new();
     while fields.peek().is_some_and(|field| field.starts_with(':')) {
-        let status = fields
+        let (identity, status) = fields
             .next()
-            .and_then(|s| s.split_whitespace().last())
+            .and_then(|entry| entry.rsplit_once(' '))
             .ok_or_else(bad_diff)?;
         let first_name = fields.next().ok_or_else(bad_diff)?.to_owned();
         let (filename, previous_filename) = if status.starts_with(['R', 'C']) {
@@ -1992,6 +2039,7 @@ fn parse_branch_review_diff(output: &str) -> AppResult<Vec<crate::clients::githu
             previous_filename,
             status: status.into(),
             sha: None,
+            comparison_identity: Some(identity.to_owned()),
             additions: 0,
             deletions: 0,
             changes: 0,
@@ -2103,6 +2151,11 @@ mod branch_review_tests {
         assert_eq!(comparison.files.len(), 2);
         assert_eq!(comparison.files[0].filename, "binary");
         assert_eq!(comparison.files[0].patch, None);
+        let identity = comparison.files[0].comparison_identity.as_deref().unwrap();
+        let parts: Vec<_> = identity.split_whitespace().collect();
+        assert_eq!(parts.len(), 4);
+        assert!(is_commit_id(parts[2]) && is_commit_id(parts[3]));
+        assert_ne!(parts[2], parts[3]);
         let moved = &comparison.files[1];
         assert_eq!(moved.status, "renamed");
         assert_eq!(moved.previous_filename.as_deref(), Some("old name.txt"));
@@ -2145,5 +2198,108 @@ mod branch_review_tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn refreshes_only_origin_refs_selected_for_review() {
+        let dir = std::env::temp_dir().join(format!(
+            "reviewly-origin-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let result = check_origin_review_fetch(&dir).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+    }
+
+    async fn check_origin_review_fetch(dir: &Path) -> AppResult<()> {
+        let path = dir.to_str().unwrap();
+        let remote_dir = dir.join("origin.git");
+        let remote = remote_dir.to_str().unwrap();
+        git(path, &["init", "-b", "main"]).await?;
+        git(path, &["init", "--bare", remote]).await?;
+        git(
+            path,
+            &["config", "user.email", "branch-review@example.test"],
+        )
+        .await?;
+        git(path, &["config", "user.name", "Branch Review"]).await?;
+        git(path, &["remote", "add", "origin", remote]).await?;
+        git(path, &["commit", "--allow-empty", "-m", "Original"]).await?;
+        let before = git(path, &["rev-parse", "HEAD"]).await?;
+        git(path, &["push", "origin", "HEAD:main", "HEAD:unrelated"]).await?;
+        git(
+            path,
+            &["commit", "--allow-empty", "-m", "New origin commits"],
+        )
+        .await?;
+        let after = git(path, &["rev-parse", "HEAD"]).await?;
+        git(
+            path,
+            &[
+                "push",
+                "origin",
+                "HEAD:main",
+                "HEAD:unrelated",
+                "HEAD:research/topic",
+            ],
+        )
+        .await?;
+        let unfetched = "refs/remotes/origin/research/topic";
+        git(path, &["update-ref", "-d", unfetched]).await?;
+        for name in ["main", "unrelated"] {
+            git(
+                path,
+                &[
+                    "update-ref",
+                    &format!("refs/remotes/origin/{name}"),
+                    &before,
+                ],
+            )
+            .await?;
+        }
+        git(path, &["update-ref", "refs/heads/main", &before]).await?;
+        std::fs::write(dir.join(".git/FETCH_HEAD"), "existing fetch log\n").unwrap();
+        std::fs::write(dir.join("work-in-progress"), "keep this file\n").unwrap();
+
+        let refs_before = git_branch_review_refs(path.into()).await?;
+        assert!(!refs_before.refs.iter().any(|r| r == unfetched));
+        git_branch_review_fetch_origin(path.into(), unfetched.into(), String::new()).await?;
+        let refs_after = git_branch_review_refs(path.into()).await?;
+        assert!(refs_after.refs.iter().any(|r| r == unfetched));
+        assert_eq!(git(path, &["rev-parse", unfetched]).await?, after);
+        assert_eq!(
+            git(path, &["rev-parse", "refs/remotes/origin/main"]).await?,
+            before
+        );
+
+        git_branch_review_fetch_origin(
+            path.into(),
+            "refs/heads/main".into(),
+            "refs/remotes/origin/main".into(),
+        )
+        .await?;
+        assert_eq!(
+            git(path, &["rev-parse", "refs/remotes/origin/main"]).await?,
+            after
+        );
+        assert_eq!(
+            git(path, &["rev-parse", "refs/remotes/origin/unrelated"]).await?,
+            before
+        );
+        assert_eq!(git(path, &["rev-parse", "HEAD"]).await?, before);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".git/FETCH_HEAD")).unwrap(),
+            "existing fetch log\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work-in-progress")).unwrap(),
+            "keep this file\n"
+        );
+        Ok(())
     }
 }

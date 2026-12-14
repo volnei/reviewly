@@ -13,6 +13,7 @@ export function SearchableBranchPicker({
   searchLabel = "Search branches",
   displayBranch = (branch) => branch,
   branchDetails,
+  unfetchedRefs,
   buttonText,
   disabled,
   className,
@@ -25,6 +26,7 @@ export function SearchableBranchPicker({
   searchLabel?: string;
   displayBranch?: (branch: string) => string;
   branchDetails?: ReadonlyMap<string, ReadonlyArray<string>>;
+  unfetchedRefs?: ReadonlySet<string>;
   buttonText?: string;
   disabled?: boolean;
   className?: string;
@@ -107,6 +109,9 @@ export function SearchableBranchPicker({
                   <span className="block truncate">{name}</span>
                   {detail ? <span className="block truncate text-[11px] text-ink-3">{detail}</span> : null}
                 </span>
+                {unfetchedRefs?.has(branch) ? (
+                  <span className="shrink-0 text-[11px] text-ink-3">Fetch on review</span>
+                ) : null}
               </button>
             ))
           ) : (

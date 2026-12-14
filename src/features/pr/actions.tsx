@@ -45,6 +45,67 @@ const METHODS: ReadonlyArray<{ value: MergeMethod; label: string; hint: string }
 
 type Fx = Effect.Effect<unknown, unknown, AppServices>;
 
+export function copyPullLink(pull: Pick<S.PullDetail, "title" | "html_url">) {
+  void copyNamedLink(pull.title, pull.html_url)
+    .then(() => toast.say("Link copied"))
+    .catch(() => toast.fail("Couldn’t copy the link"));
+}
+
+function ReviewActionsTrigger({ disabled }: { disabled?: boolean }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <MenuTrigger
+            aria-label="More actions"
+            disabled={disabled}
+            className="grid size-7 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink data-[popup-open]:bg-raise data-[popup-open]:text-ink disabled:opacity-40"
+          />
+        }
+      >
+        <Ellipsis className="size-4" strokeWidth={1.75} />
+      </TooltipTrigger>
+      <TooltipPopup>More actions</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function ReviewDisplayOptions() {
+  const hideWhitespace = usePrefs((p) => p.hideWhitespace);
+  const wrapLines = usePrefs((p) => p.wrapLines);
+  return (
+    <>
+      <MenuCheckboxItem
+        checked={hideWhitespace}
+        closeOnClick
+        onCheckedChange={(value) => prefsStore.update((p) => ({ ...p, hideWhitespace: value }))}
+      >
+        Hide whitespace changes
+      </MenuCheckboxItem>
+      <MenuCheckboxItem
+        checked={wrapLines}
+        closeOnClick
+        onCheckedChange={(value) => prefsStore.update((p) => ({ ...p, wrapLines: value }))}
+      >
+        Wrap long lines
+      </MenuCheckboxItem>
+    </>
+  );
+}
+
+export function BranchReviewMenu({ refreshing, onRefresh }: { refreshing: boolean; onRefresh: () => void }) {
+  return (
+    <Menu>
+      <ReviewActionsTrigger />
+      <MenuPopup align="end" className="min-w-60 border-edge bg-popover text-[13px]">
+        <ReviewDisplayOptions />
+        <MenuSeparator />
+        <MenuItem disabled={refreshing} onClick={onRefresh}>Refresh review</MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 /**
  * Everything with consequences that isn't the decision: words, in one menu,
  * with a dialog where it can't be undone. The menu changes with the PR's state
@@ -57,6 +118,7 @@ export function MoreMenu({
   stack,
   primaryMerge = false,
   onRefresh,
+  onRefreshReview,
   onMerged,
 }: {
   prRef: PrRef;
@@ -68,6 +130,7 @@ export function MoreMenu({
   /** The local clone, when Settings → Local knows one. */
   clone: string | null;
   onRefresh: () => Promise<unknown>;
+  onRefreshReview: () => void;
   onMerged: () => void;
 }) {
   const qc = useQueryClient();
@@ -82,8 +145,6 @@ export function MoreMenu({
     { staleTime: Number.POSITIVE_INFINITY, enabled: !!clone },
   );
   const method = usePrefs((p) => p.mergeMethod);
-  const hideWs = usePrefs((p) => p.hideWhitespace);
-  const wrap = usePrefs((p) => p.wrapLines);
   const [merge, setMerge] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -136,20 +197,7 @@ export function MoreMenu({
         </Button>
       ) : null}
       <Menu>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <MenuTrigger
-                aria-label="More actions"
-                disabled={busy !== null}
-                className="grid size-7 place-items-center rounded-md text-ink-2 hover:bg-raise hover:text-ink data-[popup-open]:bg-raise data-[popup-open]:text-ink disabled:opacity-40"
-              />
-            }
-          >
-            <Ellipsis className="size-4" strokeWidth={1.75} />
-          </TooltipTrigger>
-          <TooltipPopup>More actions</TooltipPopup>
-        </Tooltip>
+        <ReviewActionsTrigger disabled={busy !== null} />
         <MenuPopup align="end" className="min-w-60 border-edge bg-popover text-[13px]">
           {open && !pull.draft ? (
             <MenuItem disabled={pull.mergeable === false} onClick={() => setMerge(true)}>
@@ -277,29 +325,12 @@ export function MoreMenu({
               </MenuSubPopup>
             </MenuSub>
           ) : null}
-          <MenuCheckboxItem
-            checked={hideWs}
-            onCheckedChange={(v) => prefsStore.update((p) => ({ ...p, hideWhitespace: v }))}
-          >
-            Hide whitespace changes
-          </MenuCheckboxItem>
-          <MenuCheckboxItem
-            checked={wrap}
-            onCheckedChange={(v) => prefsStore.update((p) => ({ ...p, wrapLines: v }))}
-          >
-            Wrap long lines
-          </MenuCheckboxItem>
+          <ReviewDisplayOptions />
           <MenuSeparator />
-          <MenuItem
-            onClick={() =>
-              copyNamedLink(pull.title, pull.html_url)
-                .then(() => toast.say("Link copied"))
-                .catch(() => toast.fail("Couldn’t copy the link"))
-            }
-          >
+          <MenuItem onClick={() => copyPullLink(pull)}>
             Copy link
           </MenuItem>
-          <MenuItem onClick={() => void onRefresh()}>Refresh</MenuItem>
+          <MenuItem onClick={onRefreshReview}>Refresh review</MenuItem>
           <MenuSeparator />
           {open ? (
             <MenuItem

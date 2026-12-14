@@ -10,7 +10,7 @@ const matches = (remote: string, owner: string, repo: string) =>
  * The local clone of a repository, if one of the folders in Settings → Local
  * points at it. Resolved from each clone's remote, cached for the session.
  */
-export function useLocalClone(owner: string, repo: string, enabled = true): string | null {
+export function useLocalCloneLookup(owner: string, repo: string, enabled = true) {
   const repos = usePrefs((p) => p.localRepos);
   const q = useEffectQuery(
     ["local-clones", repos],
@@ -25,5 +25,12 @@ export function useLocalClone(owner: string, repo: string, enabled = true): stri
     ),
     { staleTime: 5 * 60_000, enabled: enabled && repos.length > 0 },
   );
-  return enabled ? q.data?.find((r) => r.remote && matches(r.remote, owner, repo))?.path ?? null : null;
+  return {
+    path: enabled ? q.data?.find((r) => r.remote && matches(r.remote, owner, repo))?.path ?? null : null,
+    loading: q.isLoading,
+  };
+}
+
+export function useLocalClone(owner: string, repo: string, enabled = true): string | null {
+  return useLocalCloneLookup(owner, repo, enabled).path;
 }
