@@ -118,7 +118,7 @@ export function BranchReviewScreen() {
     (compare.data.headSha !== latest.data.headSha || compare.data.baseSha !== latest.data.baseSha));
   const { mutateAsync, isPending, error: refreshError, variables } = useMutation({
     mutationFn: async ([, repoPath, headRef, baseRef]: ReturnType<typeof reviewQueryKey>) => {
-      if (tracksOrigin) await fetchOrigin({ cancelRefetch: false });
+      if (tracksOrigin) await fetchOrigin({ cancelRefetch: false, throwOnError: true });
       return run(Effect.flatMap(Git, (git) => git.branchReview(repoPath, headRef, baseRef)));
     },
     onSuccess: (data, queryKey) => {
@@ -228,6 +228,7 @@ export function BranchReviewScreen() {
       </div>
       <Button type="submit" size="sm" disabled={!canCompare || fetchingBranch || compare.isFetching || refreshing}>
         {fetchingBranch ? "Fetching branch…" : compare.isFetching || refreshing ? "Comparing…"
+          : unfetchedRefs.has(head) ? "Fetch and review branch"
           : comparing && head === selectedHead && base === selectedBase ? "Refresh comparison" : "Review branch"}
       </Button>
     </form>
