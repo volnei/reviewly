@@ -17,6 +17,31 @@ export interface WhatsNewEntry {
  */
 export const WHATS_NEW: WhatsNewEntry[] = [
   {
+    version: "1.3.0",
+    items: [
+      {
+        title: "Find the pull request or branch you want to review",
+        detail:
+          "Search across watched repositories, include draft PRs, or start a review from the tab bar. Reviewly can fetch a missing origin branch without changing your checkout.",
+      },
+      {
+        title: "Refresh reviews at your own pace",
+        detail:
+          "Reviewly checks for new revisions, keeps the current diff in place until you refresh, and preserves Viewed for files whose diff did not change. PR comments update while you read.",
+      },
+      {
+        title: "Read large diffs and Markdown more easily",
+        detail:
+          "Large diffs render around the viewport, hidden context expands in batches of 20 lines, and long inline comments wrap. Markdown previews include Mermaid diagrams.",
+      },
+      {
+        title: "Keep working when GitHub is unreachable",
+        detail:
+          "If the startup connection check fails, Reviewly keeps your saved session and local drafts available and lets you retry the connection.",
+      },
+    ],
+  },
+  {
     version: "1.2.0",
     date: "2026-11-30",
     items: [
