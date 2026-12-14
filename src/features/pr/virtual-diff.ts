@@ -12,6 +12,7 @@ const FILE_CHROME = 42;
 export const LARGE_DIFF_LINES = 2_500;
 const parsed = new WeakMap<object, Hunk[]>();
 const lineCounts = new WeakMap<object, number>();
+const wrappedRows = new WeakMap<object, { columns: number; rows: number }>();
 
 const hunksFor = (file: S.PullFile) => {
   const cached = parsed.get(file);
@@ -38,10 +39,20 @@ export function shouldFoldLargeDiff(file: S.PullFile): boolean {
 }
 
 /** A cheap first measurement; TanStack Virtual replaces it with the real height once mounted. */
-export function estimateFileHeight(file: S.PullFile, folded: boolean): number {
+export function estimateFileHeight(file: S.PullFile, folded: boolean, columns?: number): number {
   if (folded) return 78;
-  const patchLines = patchLineCount(file) || 2;
-  return FILE_CHROME + Math.max(2, patchLines) * ROW_HEIGHT;
+  let rows = patchLineCount(file) || 2;
+  if (columns && file.patch) {
+    const cached = wrappedRows.get(file);
+    if (cached?.columns === columns) rows = cached.rows;
+    else {
+      rows = file.patch.split("\n").reduce((total, line) =>
+        total + (line.startsWith("@@") ? 1 : Math.max(1, Math.ceil((line.length - 1) / columns))),
+      0);
+      wrappedRows.set(file, { columns, rows });
+    }
+  }
+  return FILE_CHROME + Math.max(2, rows) * ROW_HEIGHT;
 }
 
 /** Approximate a line inside an unmounted file closely enough to order minimap and keyboard targets. */

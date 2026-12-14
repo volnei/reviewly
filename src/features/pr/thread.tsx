@@ -195,7 +195,7 @@ export function ThreadView({
   }
   return (
     <div className="rounded-lg border border-edge bg-card p-3 shadow-[0_1px_2px_rgba(0,0,0,.3)]">
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-3">
         {thread.comments.map((c) => (
           <CommentView key={c.id} kind="review" comment={c} ops={ops} />
         ))}
@@ -303,7 +303,7 @@ export function DraftView({
           />
         ) : (
           <>
-            <Markdown>{draft.body}</Markdown>
+            <Markdown className="[&_pre]:whitespace-pre-wrap">{draft.body}</Markdown>
             <div className="mt-2 flex items-center gap-1">
               <button
                 type="button"
@@ -353,7 +353,7 @@ export function CommentView({
   const [confirm, setConfirm] = useState(false);
   const mine = ops.me != null && ops.me === comment.user.login;
   return (
-    <div className="group grid gap-1.5">
+    <div className="group grid grid-cols-1 gap-1.5">
       <Byline user={comment.user} when={comment.created_at}>
         {mine && !editing ? (
           <span className="ml-auto flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
@@ -389,7 +389,7 @@ export function CommentView({
             onCancel={() => setEditing(false)}
           />
         ) : (
-          <Markdown>{comment.body}</Markdown>
+          <Markdown className="[&_pre]:whitespace-pre-wrap">{comment.body}</Markdown>
         )}
         <div className="mt-1.5">
           <Reactions

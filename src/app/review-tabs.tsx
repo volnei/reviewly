@@ -31,8 +31,8 @@ export function ReviewTabs({ href, onSelect }: { href: string; onSelect: () => v
   const navigate = useNavigate();
   const auth = useAuth();
   const restore = usePrefs((prefs) => prefs.restoreSession);
-  const account = auth.signedIn && !auth.loading
-    ? JSON.stringify([auth.host.toLowerCase(), auth.viewer?.login.toLowerCase()])
+  const account = auth.signedIn && !auth.loading && auth.viewer
+    ? JSON.stringify([auth.host.toLowerCase(), auth.viewer.login.toLowerCase()])
     : null;
   const active = useMemo(() => reviewTabFromHref(href), [href]);
   const [session, setSession] = useState<Session | null>(null);

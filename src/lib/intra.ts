@@ -70,9 +70,15 @@ function intraLine(a: string, b: string): { a: Range[]; b: Range[] } | null {
   return { a: ra, b: rb };
 }
 
-/** Pair each run of deletions with the additions that follow it, line for line. */
-export function intraPairs(hunks: ReadonlyArray<Hunk>): Map<DiffLine, Range[]> {
-  const out = new Map<DiffLine, Range[]>();
+interface PairedLines {
+  readonly deleted: DiffLine;
+  readonly added: DiffLine;
+  ranges?: ReturnType<typeof intraLine>;
+}
+
+/** Index replacement lines now and compute character ranges for each rendered pair on demand. */
+export function intraPairs(hunks: ReadonlyArray<Hunk>): Pick<ReadonlyMap<DiffLine, Range[]>, "get"> {
+  const pairs = new Map<DiffLine, PairedLines>();
   for (const h of hunks) {
     let i = 0;
     while (i < h.lines.length) {
@@ -86,14 +92,21 @@ export function intraPairs(hunks: ReadonlyArray<Hunk>): Map<DiffLine, Range[]> {
       while (i < h.lines.length && h.lines[i].kind === "add") adds.push(h.lines[i++]);
       const k = Math.min(dels.length, adds.length);
       for (let p = 0; p < k; p++) {
-        const r = intraLine(dels[p].text, adds[p].text);
-        if (!r) continue;
-        if (r.a.length) out.set(dels[p], r.a);
-        if (r.b.length) out.set(adds[p], r.b);
+        const pair = { deleted: dels[p], added: adds[p] };
+        pairs.set(pair.deleted, pair);
+        pairs.set(pair.added, pair);
       }
     }
   }
-  return out;
+  return {
+    get(line) {
+      const pair = pairs.get(line);
+      if (!pair) return undefined;
+      if (pair.ranges === undefined) pair.ranges = intraLine(pair.deleted.text, pair.added.text);
+      const ranges = line === pair.deleted ? pair.ranges?.a : pair.ranges?.b;
+      return ranges?.length ? ranges : undefined;
+    },
+  };
 }
 
 /**
