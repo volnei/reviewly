@@ -22,6 +22,7 @@ export const AuthStatus = S.Struct({
   signed_in: S.Boolean,
   viewer: S.NullOr(Viewer),
   host: S.String,
+  connection_unavailable: S.optionalKey(S.Boolean),
 });
 export type AuthStatus = typeof AuthStatus.Type;
 

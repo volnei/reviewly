@@ -167,6 +167,7 @@ function MainShell() {
             }
           />
           {!firstRun ? <ReviewTabs href={href} onSelect={() => setSettingsOrigin(null)} /> : null}
+          <GitHubConnectionNotice />
           <div className="app-workspace flex min-h-0 flex-1">
             {!firstRun && !mainNavigationHidden ? <Rail /> : null}
             <main
@@ -265,10 +266,42 @@ function useAuthBootstrap() {
   }, []);
   useEffect(() => {
     if (auth.loading) return;
-    if (!auth.signedIn && pathname !== "/first-run") void navigate({ to: "/first-run" });
+    if (!auth.signedIn && !auth.connectionUnavailable && pathname !== "/first-run")
+      void navigate({ to: "/first-run" });
     if (auth.signedIn && pathname === "/first-run" && !onboarding.get())
       void navigate({ to: "/inbox" });
-  }, [auth.loading, auth.signedIn, pathname, navigate]);
+  }, [auth.connectionUnavailable, auth.loading, auth.signedIn, pathname, navigate]);
+}
+
+function GitHubConnectionNotice() {
+  const auth = useAuth();
+  const qc = useQueryClient();
+  const [retrying, setRetrying] = useState(false);
+  if (!auth.connectionUnavailable) return null;
+
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      const status = await run(Effect.flatMap(Auth, (a) => a.bootstrap));
+      if (status.signedIn && !status.connectionUnavailable) void qc.invalidateQueries();
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  return (
+    <div className="flex shrink-0 items-center gap-3 border-b border-hair bg-desk px-4 py-1 text-sm">
+      <span role="status">Can’t reach GitHub</span>
+      <button
+        type="button"
+        className="rounded-md px-2 py-1 text-ink-2 underline disabled:opacity-60"
+        onClick={() => void retry()}
+        disabled={retrying}
+      >
+        {retrying ? "Retrying…" : "Retry"}
+      </button>
+    </div>
+  );
 }
 
 /** The Rust workers talk; the cache listens. One subscription per event, for the window's life. */
@@ -330,13 +363,13 @@ function useBackendEvents() {
           ),
           Stream.runForEach(t.events("auth:ready", Viewer), (viewer) =>
             Effect.sync(() => {
-              authStore.set({ ...authStore.get(), loading: false, signedIn: true, viewer });
+              authStore.set({ ...authStore.get(), loading: false, signedIn: true, viewer, connectionUnavailable: false });
               void qc.invalidateQueries();
             }),
           ),
           Stream.runForEach(t.events("auth:signed_out", Schema.Unknown), () =>
             Effect.sync(() => {
-              authStore.set({ ...authStore.get(), loading: false, signedIn: false, viewer: null });
+              authStore.set({ ...authStore.get(), loading: false, signedIn: false, viewer: null, connectionUnavailable: false });
               qc.clear();
               clearHomeCache();
               clearInboxCache();

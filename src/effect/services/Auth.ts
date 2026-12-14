@@ -11,6 +11,7 @@ export interface AuthState {
   readonly signedIn: boolean;
   readonly viewer: S.Viewer | null;
   readonly host: string;
+  readonly connectionUnavailable?: boolean;
 }
 
 const listeners = new Set<() => void>();
@@ -69,12 +70,12 @@ export const AuthLive = Layer.effect(
         signedIn: s.signed_in,
         viewer: s.viewer,
         host: s.host,
+        connectionUnavailable: s.connection_unavailable ?? false,
       })),
       Effect.orElseSucceed((): AuthState => ({
+        ...authStore.get(),
         loading: false,
-        signedIn: false,
-        viewer: null,
-        host: "github.com",
+        connectionUnavailable: true,
       })),
       Effect.tap((s) => (s.signedIn ? prepareHost(s.host) : Effect.void)),
       Effect.tap((s) => Effect.sync(() => authStore.set(s))),

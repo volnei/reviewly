@@ -13,6 +13,7 @@ pub struct AuthStatus {
     pub signed_in: bool,
     pub viewer: Option<github::Viewer>,
     pub host: String,
+    pub connection_unavailable: bool,
 }
 
 #[tauri::command]
@@ -22,6 +23,7 @@ pub async fn auth_status(state: State<'_, AppState>) -> AppResult<AuthStatus> {
             signed_in: false,
             viewer: None,
             host: state.github().host,
+            connection_unavailable: false,
         });
     };
     let instance = GitHubInstance::from_host(&credentials.host)?;
@@ -32,19 +34,46 @@ pub async fn auth_status(state: State<'_, AppState>) -> AppResult<AuthStatus> {
             signed_in: true,
             viewer: Some(v),
             host: instance.host,
+            connection_unavailable: false,
         }),
         Err(e) => {
-            tracing::warn!("viewer probe failed, clearing creds: {e}");
-            // If the token is invalid (401), wipe it so the UI returns to onboarding.
-            if matches!(&e, crate::error::AppError::Upstream { status: 401, .. }) {
+            tracing::warn!("GitHub account check failed: {e}");
+            let status = unavailable_account(instance.host, &e);
+            if !status.signed_in {
                 let _ = creds::delete_token();
             }
-            Ok(AuthStatus {
-                signed_in: false,
-                viewer: None,
-                host: instance.host,
-            })
+            Ok(status)
         }
+    }
+}
+
+fn unavailable_account(host: String, error: &AppError) -> AuthStatus {
+    let rejected = matches!(error, AppError::Upstream { status: 401, .. });
+    AuthStatus {
+        signed_in: !rejected,
+        viewer: None,
+        host,
+        connection_unavailable: !rejected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_connection_keeps_the_saved_session() {
+        let error = reqwest::Client::new().get("not-a-url").build().unwrap_err();
+        let status = unavailable_account("github.example.com".into(), &AppError::Http(error));
+        assert!(status.signed_in && status.connection_unavailable);
+        assert_eq!(status.host, "github.example.com");
+    }
+
+    #[test]
+    fn rejected_credentials_send_the_user_to_setup() {
+        let error = AppError::Upstream { status: 401, body: String::new() };
+        let status = unavailable_account("github.com".into(), &error);
+        assert!(!status.signed_in && !status.connection_unavailable);
     }
 }
 

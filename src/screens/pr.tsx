@@ -68,7 +68,7 @@ import {
   useReview,
 } from "@/features/pr/review-state";
 import { StackLine, useStack } from "@/features/pr/stack";
-import type { CommentOps, Draft } from "@/features/pr/thread";
+import { type CommentOps, type Draft, DraftView } from "@/features/pr/thread";
 import { UserCard } from "@/features/pr/user-card";
 import { hunkStarts } from "@/features/pr/virtual-diff";
 import { useWorkspace } from "@/features/pr/workspace";
@@ -1431,7 +1431,7 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
     ],
   );
 
-  const loadError = branch ? branch.error : pr.error;
+  const loadError = branch ? branch.error : pr.pull.data && pr.files.data ? null : pr.error;
   if (loadError) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-page">
@@ -1449,6 +1449,35 @@ export function ReviewWorkspace({ prRef: ref, origin = "inbox", branch }: {
             Try again
           </Button>
         </div>
+        {!branch && (drafts.length > 0 || review.body.trim()) ? (
+          <section aria-labelledby="local-drafts" className="mx-auto grid w-full max-w-3xl gap-3 px-4 pb-6">
+            <h2 id="local-drafts" className="text-sm font-semibold text-ink">Saved review drafts</h2>
+            {review.body.trim() ? (
+              <label className="grid gap-1.5 text-sm text-ink-2">
+                Review summary
+                <textarea
+                  className="min-h-24 rounded-md border border-edge bg-card p-3 text-ink"
+                  value={review.body}
+                  onChange={(event) => {
+                    const body = event.currentTarget.value;
+                    updateReview(prKey, (r) => ({ ...r, body }));
+                  }}
+                />
+              </label>
+            ) : null}
+            {drafts.map((draft) => (
+              <div key={draft.key} className="grid min-w-0 gap-1.5">
+                <p className="break-all text-xs text-ink-2">{draft.path}:{draft.line}</p>
+                <DraftView
+                  draft={draft}
+                  me={auth.viewer}
+                  onChange={(body) => changeDraft(draft.key, body)}
+                  onDiscard={() => discardDraft(draft.key)}
+                />
+              </div>
+            ))}
+          </section>
+        ) : null}
       </div>
     );
   }
